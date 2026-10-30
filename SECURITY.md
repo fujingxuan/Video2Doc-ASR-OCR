@@ -2,7 +2,7 @@
 
 ## 报告安全问题
 
-请通过 GitHub 的 [私密漏洞报告入口](https://github.com/fujingxuan/Video2Doc/security/advisories/new) 提交安全问题，前提是仓库已启用该功能。如果入口不可用，可先创建不含漏洞细节的 Issue，请维护者提供私密联系渠道。请勿在公开 Issue 中贴出密钥、Cookie、个人媒体、数据库或可直接利用的漏洞细节。
+请通过 GitHub 的 [私密漏洞报告入口](https://github.com/fujingxuan/Video2Doc-ASR-OCR/security/advisories/new) 提交安全问题，前提是仓库已启用该功能。如果入口不可用，可先创建不含漏洞细节的 Issue，请维护者提供私密联系渠道。请勿在公开 Issue 中贴出密钥、Cookie、个人媒体、数据库或可直接利用的漏洞细节。
 
 报告请包含受影响版本、运行方式、复现步骤、影响及经过脱敏的必要证据。维护资源有限，暂不承诺固定响应时限；请优先使用最新 Release，旧版修复不作保证。
 
@@ -14,4 +14,4 @@
 - API 密钥可来自环境变量或 Windows 当前用户 DPAPI 加密存储。不要公开 `.env`、Cookie 文件、账户凭据或完整用户数据目录。
 - 只从项目 Releases 或相应工具官方来源获取可执行文件。ASR/OCR 权重及其运行环境需要独立安装，并遵循其来源和许可要求。
 
-一般功能错误请使用 [Issues](https://github.com/fujingxuan/Video2Doc/issues)，并附可公开的最小复现材料。
+一般功能错误请使用 [Issues](https://github.com/fujingxuan/Video2Doc-ASR-OCR/issues)，并附可公开的最小复现材料。

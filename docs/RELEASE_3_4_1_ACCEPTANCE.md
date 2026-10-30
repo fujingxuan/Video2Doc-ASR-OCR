@@ -1,6 +1,6 @@
 # Video2Doc 3.4.1 双格式导出
 
-本文记录此前本机构建的验收。公开发行包改用外部 yt-dlp，并补齐开源许可材料；其文件哈希以 [Releases](https://github.com/fujingxuan/Video2Doc/releases/tag/v3.4.1) 附带的 `SHA256SUMS.txt` 为准。
+本文记录此前本机构建的验收。公开发行包改用外部 yt-dlp，并补齐开源许可材料；其文件哈希以 [Releases](https://github.com/fujingxuan/Video2Doc-ASR-OCR/releases/tag/v3.4.1) 附带的 `SHA256SUMS.txt` 为准。
 
 2026-10-13 完成。每次最终导出同时生成同名 `.md` 和 `.docx`；Word 从该次 Markdown 的可见内容生成，使用最终确认稿并内嵌本地画面。支持标题、段落、粗斜体、链接、列表、代码及表格；原文中的公式文本保持文本形式。本次没有引入模型调用或重新转写。
 

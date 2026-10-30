@@ -1,6 +1,6 @@
 # 贡献指南
 
-欢迎通过 [GitHub Issues](https://github.com/fujingxuan/Video2Doc/issues) 报告问题或提出建议，通过 Pull Request 提交改进。较大的功能或架构调整请先开 Issue 说明使用场景。
+欢迎通过 [GitHub Issues](https://github.com/fujingxuan/Video2Doc-ASR-OCR/issues) 报告问题或提出建议，通过 Pull Request 提交改进。较大的功能或架构调整请先开 Issue 说明使用场景。
 
 ## 开发准备
 

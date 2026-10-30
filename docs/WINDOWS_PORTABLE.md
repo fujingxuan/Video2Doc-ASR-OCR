@@ -1,6 +1,6 @@
 # Video2Doc Windows 便携版
 
-从 [GitHub Releases](https://github.com/fujingxuan/Video2Doc/releases/latest) 下载 Windows 便携 ZIP，完整解压后双击 `Video2Doc.exe`。运行界面无需安装 Python 或 Node.js；需要 Windows 10/11 和 Microsoft Edge。
+从 [GitHub Releases](https://github.com/fujingxuan/Video2Doc-ASR-OCR/releases/latest) 下载 Windows 便携 ZIP，完整解压后双击 `Video2Doc.exe`。运行界面无需安装 Python 或 Node.js；需要 Windows 10/11 和 Microsoft Edge。
 
 ## 发行形态
 

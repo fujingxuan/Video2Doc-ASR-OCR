@@ -1,14 +1,29 @@
-# Video2Doc
+# Video2Doc-ASR-OCR
+
+**音视频转 Word / Markdown：ASR 语音转写 + 画面 OCR + 字幕提取。**
 
 Video2Doc 是一个 Windows 优先的本地 Web 应用，把视频、音频或媒体网页链接转换为 Markdown 和可编辑 Word（`.docx`），并保留画面、识别原文和来源记录。产品原则是“质量 > 成本 > 速度”，当前不会总结、提炼观点或补充视频外知识。
 
-[下载 Windows 便携版](https://github.com/fujingxuan/Video2Doc/releases/latest) · [使用手册](docs/USER_GUIDE.md) · [模型部署](docs/MODEL_DEPLOYMENT_REPORT.md)
+Local-first video/audio to editable Word (DOCX) and Obsidian-ready Markdown, with speech-to-text (ASR), screen OCR, subtitle extraction, and source traceability.
+
+[下载 Windows 便携版](https://github.com/fujingxuan/Video2Doc-ASR-OCR/releases/latest) · [使用手册](docs/USER_GUIDE.md) · [模型部署](docs/MODEL_DEPLOYMENT_REPORT.md)
 
 ![Video2Doc 工作台](docs/images/workspace.png)
 
+## 特色功能
+
+| 功能 | 实际用途 |
+| --- | --- |
+| ASR、字幕提取与烧录字幕 OCR | 识别语音，或直接提取网页字幕；字幕模式支持对画面下方的烧录字幕进行 OCR，并跳过 ASR。 |
+| 保留视频画面与画面文字 | 自动抽帧、相似画面去重与画面 OCR，让正文保留相关图片，Word 内嵌画面。 |
+| Word + Markdown 双格式导出 | 一次生成同名 `.docx` 与 `.md`，配合相对附件可导入 Obsidian。 |
+| 人工校对、差异审阅与来源追溯 | 审阅原文与最终正文的差异，保留原始识别结果、时间信息和来源记录。 |
+| 可选 LLM 轻度整理 | 检查长度、数字、术语、代码和公式等；未通过规则时回退原文。 |
+| 本地模型与自选 Gateway | 支持 FireRed、Qwen3、Whisper 等 ASR 与 PaddleOCR；可本地部署或连接自选远程服务。 |
+
 ## 下载与快速开始
 
-1. 使用 Windows 10/11，并安装 Microsoft Edge。在 [Releases](https://github.com/fujingxuan/Video2Doc/releases) 下载 Windows 便携 ZIP。
+1. 使用 Windows 10/11，并安装 Microsoft Edge。在 [Releases](https://github.com/fujingxuan/Video2Doc-ASR-OCR/releases) 下载 Windows 便携 ZIP。
 2. **完整解压 ZIP 后**，双击目录中的 `Video2Doc.exe`。保留同目录的 `_internal` 等文件；这是 PyInstaller onedir 应用，单独复制 EXE 无法运行。
 3. 从 [FFmpeg 官方下载页](https://ffmpeg.org/download.html) 和 [yt-dlp 官方 Releases](https://github.com/yt-dlp/yt-dlp/releases) 安装媒体工具，放入 PATH 或在“应用设置”指定路径；`ffprobe.exe` 应与 `ffmpeg.exe` 位于同一目录。**本次公开便携包不附带 FFmpeg、ffprobe 或 yt-dlp**。启动界面无需另装 Python 或 Node.js。
 4. 根据任务配置 ASR/OCR Gateway。**发行包不含 ASR/OCR 模型权重及其独立运行环境**，本地模型需要另行部署，也可连接兼容的远程 Gateway；云端服务需要自行提供账号和密钥。文本整理模型是可选项。
@@ -99,7 +114,7 @@ Set-Location D:\Projects\Video2Doc
 先在自己的项目目录克隆仓库。后文的 `D:\Projects\Video2Doc` 是示例路径，可替换为实际位置。
 
 ```powershell
-git clone https://github.com/fujingxuan/Video2Doc.git
+git clone https://github.com/fujingxuan/Video2Doc-ASR-OCR.git Video2Doc
 Set-Location Video2Doc
 Copy-Item .env.example .env
 .\scripts\setup.ps1
