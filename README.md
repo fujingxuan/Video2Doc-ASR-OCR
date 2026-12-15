@@ -8,12 +8,16 @@ Local-first video/audio to editable Word (DOCX) and Obsidian-ready Markdown, wit
 
 [下载 Windows 便携版](https://github.com/fujingxuan/Video2Doc-ASR-OCR/releases/latest) · [使用手册](docs/USER_GUIDE.md) · [模型部署](docs/MODEL_DEPLOYMENT_REPORT.md)
 
+已有 TXT、SRT 或 VTT 字幕，可直接在侧栏打开 **本地工具 → 字幕清洗**。也可单独[下载字幕清洗工具](https://github.com/fujingxuan/Video2Doc-ASR-OCR/releases/download/v3.5.0/SubtitleCleaner-1.0-windows-x64.zip)或[查看单文件 Python 源码](tools/subtitle_cleaner/SubtitleCleaner.py)。离线清洗无需视频链接、媒体工具或模型。
+
 ![Video2Doc 工作台](docs/images/workspace.png)
 
 ## 特色功能
 
 | 功能 | 实际用途 |
 | --- | --- |
+| 本地字幕清洗 | 去时间戳、合并断句和处理滚动重复。支持保护词、纠错词表、提示词和并排差异，原件另存。 |
+| 分 P 与分类下载 | 预览视频画质及章节，按需下载视频、音频、字幕、封面和弹幕，按文件类型分目录保存。 |
 | ASR、字幕提取与烧录字幕 OCR | 识别语音，或直接提取网页字幕；字幕模式支持对画面下方的烧录字幕进行 OCR，并跳过 ASR。 |
 | 保留视频画面与画面文字 | 自动抽帧、相似画面去重与画面 OCR，让正文保留相关图片，Word 内嵌画面。 |
 | Word + Markdown 双格式导出 | 一次生成同名 `.docx` 与 `.md`，配合相对附件可导入 Obsidian。 |
@@ -23,7 +27,7 @@ Local-first video/audio to editable Word (DOCX) and Obsidian-ready Markdown, wit
 
 ## 下载与快速开始
 
-1. 使用 Windows 10/11，并安装 Microsoft Edge。在 [Releases](https://github.com/fujingxuan/Video2Doc-ASR-OCR/releases) 下载 Windows 便携 ZIP。
+1. 使用 Windows 10/11，并安装 Microsoft Edge。在 [Releases](https://github.com/fujingxuan/Video2Doc-ASR-OCR/releases) 下载以 `Video2Doc-` 开头的 Windows 便携 ZIP，里面已经包含字幕清洗工具。
 2. **完整解压 ZIP 后**，双击目录中的 `Video2Doc.exe`。保留同目录的 `_internal` 等文件；这是 PyInstaller onedir 应用，单独复制 EXE 无法运行。
 3. 从 [FFmpeg 官方下载页](https://ffmpeg.org/download.html) 和 [yt-dlp 官方 Releases](https://github.com/yt-dlp/yt-dlp/releases) 安装媒体工具，放入 PATH 或在“应用设置”指定路径；`ffprobe.exe` 应与 `ffmpeg.exe` 位于同一目录。**本次公开便携包不附带 FFmpeg、ffprobe 或 yt-dlp**。启动界面无需另装 Python 或 Node.js。
 4. 根据任务配置 ASR/OCR Gateway。**发行包不含 ASR/OCR 模型权重及其独立运行环境**，本地模型需要另行部署，也可连接兼容的远程 Gateway；云端服务需要自行提供账号和密钥。文本整理模型是可选项。
@@ -33,6 +37,8 @@ Local-first video/audio to editable Word (DOCX) and Obsidian-ready Markdown, wit
 项目代码采用 [MIT 许可证](LICENSE)。随包组件和外部模型分别受各自许可证约束，见 [第三方声明](THIRD_PARTY_NOTICES.md)。参与开发见 [贡献指南](CONTRIBUTING.md)，报告安全问题见 [安全说明](SECURITY.md)。
 
 ## 版本说明
+
+3.5.0 加入独立的本地字幕清洗窗口。网页任务新增 B 站分 P、画质与轨道选择、网站登录恢复以及分类导出，保留原有的转写、画面 OCR、人工校对和 Word / Markdown 导出。详见[使用手册](docs/USER_GUIDE.md)。
 
 以下保留历史更新说明；3.3.0 中“内置 yt-dlp”描述对应当时的本机构建。本次公开便携包将 yt-dlp 改为由用户单独安装。
 

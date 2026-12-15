@@ -7,7 +7,8 @@ export type TaskStatus =
   | "COMPLETED"
   | "FAILED"
   | "CANCELLED"
-  | "INTERRUPTED";
+  | "INTERRUPTED"
+  | "PAUSED";
 
 export interface ModelConfig {
   id: number;
@@ -147,6 +148,23 @@ export interface StageRun {
   log_path: string | null;
 }
 
+export interface BilibiliPart {
+  page: number;
+  cid: number;
+  title: string;
+  duration: number | null;
+  source: string;
+  task_title: string;
+}
+
+export interface BilibiliPreview {
+  source: string;
+  title: string;
+  bvid: string;
+  selected_page: number;
+  parts: BilibiliPart[];
+}
+
 export interface Task {
   review_submission_path?: string | null;
   id: number;
@@ -179,7 +197,31 @@ export interface Task {
   trash_expires_at?: string | null;
 }
 
+export interface WebTrack {
+  id: string; width: number | null; height: number | null; fps: number | null;
+  codec: string; ext: string; dynamic_range: string; bitrate: number | null; note: string;
+}
+export interface WebPreview {
+  source: string; title: string; platform: string; duration: number | null;
+  playlist: boolean; next_start: number | null; tracks: WebTrack[];
+  entries: {source: string; title: string; index: number}[];
+}
+
 export interface TaskDetail extends Task {
+  download_result?: {
+    output_mode: "VIDEO" | "AUDIO" | "SUBTITLE" | "DANMAKU" | "COVER";
+    width?: number; height?: number; fps?: number; codec?: string;
+    warnings?: string[];
+    attachments?: { artifact_path: string; export_path: string; filename: string; size_bytes: number }[];
+    artifact_path: string;
+    export_path: string;
+    filename: string;
+    size_bytes: number;
+    language?: string;
+    source_kind?: string;
+    provider?: string;
+    cue_count?: number;
+  } | null;
   snapshot: {
     schema_version: number;
     snapshot_json: Record<string, unknown>;
@@ -270,6 +312,8 @@ export interface QueueState {
 
 export interface AppSettings {
   id: number;
+  default_export_root: string;
+  export_folders: Record<string, string>;
   oneapi_base_url: string | null;
   api_key_configured: boolean;
   obsidian_vault_path: string | null;
@@ -277,6 +321,8 @@ export interface AppSettings {
   data_path: string | null;
   ffmpeg_path: string | null;
   ytdlp_path: string | null;
+  ytdlp_cookies_file: string | null;
+  ytdlp_auto_login: boolean;
   ocr_command: string | null;
   last_profile_id: number | null;
   last_task_config: Record<string, unknown> | null;

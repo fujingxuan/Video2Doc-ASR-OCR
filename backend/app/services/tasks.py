@@ -28,6 +28,7 @@ from app.repositories.tasks import TaskRepository
 from app.schemas.api import QueueStatus, TaskBatchCreate, TaskDetail, TaskInput, TaskPage, TaskRead, TaskUpdate
 from app.services.gateways import sanitize_gateway_metadata
 from app.services.serializers import task_detail, task_read
+from app.storage.export_paths import configured_export_target
 from app.storage.workspace import (
     append_task_log,
     create_workspace,
@@ -52,7 +53,7 @@ class TaskService:
         self, payload: TaskBatchCreate, *, uploaded_files: dict[str, dict] | None = None,
     ) -> list[TaskRead]:
         settings = self._get_or_create_settings()
-        profile = self._resolve_profile(payload.profile_id, settings)
+        profile = self._resolve_profile(payload.profile_id, settings) if payload.output_mode == "DOCUMENT" else None
         base_snapshot = self._build_snapshot(
             profile,
             settings,
@@ -66,6 +67,8 @@ class TaskService:
             payload.export_vault_path,
             payload.export_inbox_relative_path,
             require_asr=any(item.text_source in {"ASR", "SUBTITLE"} for item in payload.inputs),
+            output_mode=payload.output_mode,
+            download_options=payload.download_options.model_dump(),
         )
         tasks: list[Task] = []
         for task_input in payload.inputs:
@@ -138,7 +141,7 @@ class TaskService:
             raise ConflictError("已上传文件或已确认稿件的任务不能更换输入，请新建任务")
 
         settings = self._get_or_create_settings()
-        profile = self._resolve_profile(payload.profile_id, settings)
+        profile = self._resolve_profile(payload.profile_id, settings) if payload.output_mode == "DOCUMENT" else None
         base_snapshot = self._build_snapshot(
             profile,
             settings,
@@ -152,6 +155,8 @@ class TaskService:
             payload.export_vault_path,
             payload.export_inbox_relative_path,
             require_asr=payload.input.text_source in {"ASR", "SUBTITLE"},
+            output_mode=payload.output_mode,
+            download_options=payload.download_options.model_dump(),
         )
         title = payload.input.title or Path(payload.input.source).name or payload.input.source[:100]
         snapshot = _task_snapshot(
@@ -160,6 +165,14 @@ class TaskService:
             title=title,
             pipeline_mode=payload.pipeline_mode,
         )
+        previous_input = item.snapshot.snapshot_json.get("input") or {}
+        if (
+            payload.input.source == item.source
+            and payload.input.source_type == item.source_type
+            and not payload.input.original_source
+            and previous_input.get("original_source")
+        ):
+            snapshot["input"]["original_source"] = previous_input["original_source"]
         result = self.session.execute(
             update(Task)
             .where(Task.id == task_id, Task.status == "QUEUED", Task.deleted_at.is_(None))
@@ -320,7 +333,7 @@ class TaskService:
         item = self.repo.get(task_id)
         if not item:
             raise NotFoundError("Task", task_id)
-        if item.status in {"QUEUED", "WAITING_REVIEW"}:
+        if item.status in {"QUEUED", "WAITING_REVIEW", "PAUSED"}:
             result = self.session.execute(
                 update(Task).where(Task.id == task_id, Task.status == item.status,
                                    Task.deleted_at.is_(None))
@@ -350,14 +363,37 @@ class TaskService:
         self.session.refresh(item)
         return task_read(item)
 
+    def pause_download(self, task_id: int) -> TaskRead:
+        item = self.repo.get(task_id, detail=True)
+        if not item:
+            raise NotFoundError("Task", task_id)
+        if not item.snapshot or item.snapshot.snapshot_json.get("output_mode", "DOCUMENT") == "DOCUMENT":
+            raise ConflictError("仅独立下载任务支持暂停")
+        if item.status == "PAUSED" or item.error_code == "pause_requested":
+            return task_read(item)
+        match = [Task.id == task_id, Task.deleted_at.is_(None), Task.attempt == item.attempt]
+        if item.status == "QUEUED":
+            match.append(Task.status == "QUEUED")
+            values = dict(status="PAUSED", current_stage="PAUSED", error_code="download_paused", error_message="下载已暂停")
+        else:
+            match.extend([Task.status == "PROCESSING", Task.cancel_requested.is_(False),
+                          Task.current_stage.in_(["QUEUED", "PREPARING", "INPUT_VALIDATE", "DOWNLOAD_ACQUIRE"])])
+            values = dict(cancel_requested=True, error_code="pause_requested", error_message="正在暂停下载")
+        if self.session.execute(update(Task).where(*match).values(**values)).rowcount != 1:
+            self.session.rollback()
+            raise ConflictError("任务状态已变化，只有排队或获取媒体时可以暂停")
+        self.session.commit()
+        self.session.refresh(item)
+        return task_read(item)
+
     def retry(self, task_id: int) -> TaskRead:
         item = self.repo.get(task_id)
         if not item:
             raise NotFoundError("Task", task_id)
-        if item.status not in {"FAILED", "INTERRUPTED"}:
-            raise ConflictError("Only failed or interrupted tasks can be retried")
+        if item.status not in {"FAILED", "INTERRUPTED", "PAUSED"}:
+            raise ConflictError("只有失败、中断或暂停的任务可以重新加入队列")
         result = self.session.execute(
-            update(Task).where(Task.id == task_id, Task.status.in_(["FAILED", "INTERRUPTED"]),
+            update(Task).where(Task.id == task_id, Task.status.in_(["FAILED", "INTERRUPTED", "PAUSED"]),
                                Task.deleted_at.is_(None), Task.attempt == item.attempt)
             .values(status="QUEUED", current_stage="QUEUED", progress=0,
                     cancel_requested=False, error_code=None, error_message=None,
@@ -513,7 +549,7 @@ class TaskService:
             completed=counts.get("COMPLETED", 0),
             failed=counts.get("FAILED", 0),
             cancelled=counts.get("CANCELLED", 0),
-            interrupted=counts.get("INTERRUPTED", 0),
+            interrupted=counts.get("INTERRUPTED", 0), paused=counts.get("PAUSED", 0),
             running_task_id=running_task,
         )
 
@@ -572,7 +608,13 @@ class TaskService:
         export_inbox_relative_path: str | None,
         *,
         require_asr: bool,
+        output_mode: str = "DOCUMENT",
+        download_options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if output_mode != "DOCUMENT":
+            require_asr = False
+            profile = None
+            asr_model_id = asr_gateway_model_id = ocr_gateway_model_id = text_model_id = None
         processing = {
             "ocr_enabled": settings.default_ocr_enabled,
             "remove_fillers": True,
@@ -679,8 +721,11 @@ class TaskService:
         if unknown:
             raise ConflictError(f"Unsupported task config overrides: {', '.join(sorted(unknown))}")
         processing.update(copy.deepcopy(overrides))
+        if output_mode != "DOCUMENT":
+            processing.update(ocr_enabled=False, text_edit_enabled=False,
+                              embedded_subtitle_ocr_fallback=False, keep_downloaded_media=True)
         processing["manual_review_enabled"] = (
-            pipeline_mode == "REAL" and not processing.get("text_edit_enabled", False)
+            output_mode == "DOCUMENT" and pipeline_mode == "REAL" and not processing.get("text_edit_enabled", False)
         )
         if pipeline_mode == "REAL" and require_asr and asr_gateway_model is None:
             raise ConflictError("A real task must select an independent ASR gateway model")
@@ -726,7 +771,7 @@ class TaskService:
         )
         if asr_gateway_snapshot:
             processing["audio_chunk_seconds"] = asr_gateway_snapshot["chunking"]["chunk_seconds"]
-        vault_path, inbox_relative_path = _export_target(settings)
+        vault_path, inbox_relative_path = configured_export_target(settings)
         if export_directory is not None:
             vault_path = export_directory
             inbox_relative_path = "."
@@ -736,6 +781,8 @@ class TaskService:
             inbox_relative_path = export_inbox_relative_path
         return {
             "schema_version": 6,
+            "output_mode": output_mode,
+            "download_options": copy.deepcopy(download_options or {}),
             "profile": profile_data,
             "models": models,
             "processing": processing,
@@ -867,6 +914,8 @@ def _task_snapshot(
         "title": title,
         "text_source": task_input.text_source,
     }
+    if task_input.original_source:
+        snapshot["input"]["original_source"] = task_input.original_source
     if task_input.text_source == "SUBTITLE":
         snapshot["subtitle"] = {
             "mode": "URL_SUBTITLE_FETCH",
@@ -1100,29 +1149,6 @@ def _ffprobe_for(ffmpeg_path: str | None) -> str:
         return "ffprobe"
     suffix = path.suffix or (".exe" if os.name == "nt" else "")
     return str(path.with_name(f"ffprobe{suffix}"))
-
-
-def _export_target(settings: AppSetting) -> tuple[str, str]:
-    configured_inbox = settings.inbox_path
-    if settings.obsidian_vault_path:
-        vault = Path(settings.obsidian_vault_path)
-        if configured_inbox and Path(configured_inbox).is_absolute():
-            inbox = Path(configured_inbox)
-            try:
-                relative = inbox.relative_to(vault)
-            except ValueError as exc:
-                raise ConflictError(
-                    "Absolute Inbox path must be inside the configured Obsidian Vault"
-                ) from exc
-            return str(vault), relative.as_posix() or "."
-        relative = Path(configured_inbox or "Inbox")
-        if relative.is_absolute() or ".." in relative.parts:
-            raise ConflictError("Inbox path must be relative to the configured Vault")
-        return str(vault), relative.as_posix()
-    inbox = Path(configured_inbox) if configured_inbox else get_settings().inbox_dir
-    if not inbox.is_absolute():
-        raise ConflictError("A relative Inbox path requires a configured Obsidian Vault")
-    return str(inbox.parent), inbox.name
 
 
 def _gateway_model_snapshot(

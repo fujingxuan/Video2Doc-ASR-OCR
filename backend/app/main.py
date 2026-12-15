@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import SQLAlchemyError
 
+from app import __version__
 from app.api.router import router
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -19,6 +20,7 @@ from app.core.logging import configure_logging
 from app.db.session import SessionLocal
 from app.services.gateways import seed_default_gateways
 from app.workers.queue import queue_worker
+from app.providers.website_auth import website_login_manager
 
 
 settings = get_settings()
@@ -36,11 +38,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     await queue_worker.start()
     yield
     await queue_worker.stop()
+    await website_login_manager.shutdown()
 
 
 app = FastAPI(
     title="Video2Doc API",
-    version="3.4.1",
+    version=__version__,
     description="Local faithful media-to-Obsidian application API.",
     lifespan=lifespan,
 )

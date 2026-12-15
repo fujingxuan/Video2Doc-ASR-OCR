@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -304,6 +305,11 @@ def test_health_models_profiles_settings_and_immutable_snapshot(
     assert created.status_code == 201, created.text
     task_id = created.json()[0]["id"]
     snapshot_before = client.get(f"/api/v1/tasks/{task_id}/snapshot").json()
+    assert snapshot_before["paths"]["inbox"] == settings_response.json()["default_export_root"]
+    assert settings_response.json()["export_folders"] == {
+        "DOCUMENT": "文档", "VIDEO": "视频", "AUDIO": "音频", "SUBTITLE": "字幕",
+        "COVER": "封面", "DANMAKU": "弹幕",
+    }
     assert snapshot_before["schema_version"] == 6
     assert snapshot_before["processing"]["prompt_version"] == "faithful-article-v1"
     assert snapshot_before["text_processing"]["timeout_seconds"] == 600.0
@@ -336,6 +342,7 @@ def test_health_models_profiles_settings_and_immutable_snapshot(
 
     completed = wait_for_status(client, task_id, {"COMPLETED"})
     assert completed["output_path"]
+    assert Path(completed["output_path"]).parent == Path(snapshot_before["paths"]["inbox"]) / "文档"
     assert completed["progress"] == 100
     assert all(stage["stage"] != "OCR_PROCESSING" for stage in completed["stages"])
 

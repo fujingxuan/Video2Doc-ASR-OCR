@@ -6,13 +6,14 @@ import html
 import inspect
 import json
 import math
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import httpx
@@ -20,9 +21,13 @@ from PIL import Image, ImageOps
 
 from app.core.config import get_settings
 from app.core.errors import PipelineError
+from app.core.errors import AppError
+from app.core.media_input import bilibili_link
+from app.providers.bilibili import BilibiliVideoSource
 from app.providers.asr import AsrSegment, format_srt_time
 from app.providers.process import CancelCheck, ExternalProcessRunner, process_registry
-from app.providers.ytdlp_options import authentication_options, translate_ytdlp_error
+from app.providers.ytdlp_options import authentication_options, platform_options, translate_ytdlp_error
+from app.providers.website_auth import AuthenticatedYtDlpRunner, CookieBundle, website_login_manager
 from app.providers.gateways import trust_environment_proxy
 from app.providers.frames import (
     FrameExtractionConfig,
@@ -46,6 +51,10 @@ DEFAULT_SUBTITLE_LANGUAGES = (
     "en-orig",
 )
 MAX_SUBTITLE_BYTES = 64 * 1024 * 1024
+
+
+def subtitle_languages(value: str = "auto") -> tuple[str, ...]:
+    return DEFAULT_SUBTITLE_LANGUAGES if value == "auto" else (value,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +88,14 @@ class SubtitleAcquisition:
         }
 
 
+class _BilibiliSubtitleLoginRequired(PipelineError):
+    def __init__(self) -> None:
+        super().__init__(
+            "MEDIA_LOGIN_REQUIRED", "B 站要求登录后才能查看此分 P 的字幕。"
+            "请在任务详情打开登录窗口，完成 B 站登录后继续原任务。", retryable=True,
+        )
+
+
 class YtDlpSubtitleSource:
     def __init__(
         self,
@@ -86,10 +103,16 @@ class YtDlpSubtitleSource:
         runner: ExternalProcessRunner | None = None,
         *,
         languages: tuple[str, ...] = DEFAULT_SUBTITLE_LANGUAGES,
+        cookies_file: str | None = None,
+        auto_login: bool = False,
+        policy: str = "prefer_manual",
     ) -> None:
         self.executable = executable
         self.runner = runner or ExternalProcessRunner()
         self.languages = languages
+        self.cookies_file = cookies_file
+        self.auto_login = auto_login
+        self.policy = policy
 
     async def acquire(
         self,
@@ -102,26 +125,71 @@ class YtDlpSubtitleSource:
         await _ensure_subtitle_active(cancel_check)
         manifest_path = paths.metadata / "subtitle_acquisition.json"
         reusable = _load_subtitle_acquisition(manifest_path, source=source)
-        if reusable is not None:
+        if reusable is not None and _track_allowed(reusable.language or "", reusable.source_kind, self.languages, self.policy):
             progress(1.0, f"复用已抓取字幕：{reusable.language or '未知语言'}")
             return reusable
+        runner = AuthenticatedYtDlpRunner(
+            self.runner, source, enabled=self.auto_login, progress=progress,
+        )
+        try:
+            return await self._acquire_tracks(
+                source, paths, runner, self.cookies_file, cancel_check=cancel_check, progress=progress,
+            )
+        except _BilibiliSubtitleLoginRequired as exc:
+            challenge = exc
+        progress(None, "B 站要求登录后才能读取这一分 P 的字幕")
+
+        async def retry(bundle: CookieBundle) -> SubtitleAcquisition:
+            with website_login_manager.cookie_file(bundle) as path:
+                result = await self._acquire_tracks(
+                    source, paths, runner, path, cancel_check=cancel_check, progress=progress,
+                )
+            website_login_manager.remember(source, bundle)
+            return result
+
+        # A user may have signed in again after their configured cookie file expired.
+        if self.cookies_file or os.getenv("VIDEO2DOC_YTDLP_COOKIES_FILE"):
+            saved = website_login_manager.cached(source)
+            if saved:
+                try:
+                    return await retry(saved)
+                except _BilibiliSubtitleLoginRequired:
+                    pass
+        return await runner.retry_after_login(challenge, retry, cancel_check=cancel_check)
+
+    async def _acquire_tracks(
+        self, source: str, paths: WorkspacePaths, runner: AuthenticatedYtDlpRunner,
+        cookies_file: str | None, *, cancel_check: CancelCheck,
+        progress: Callable[[float | None, str], None],
+    ) -> SubtitleAcquisition:
+        manifest_path = paths.metadata / "subtitle_acquisition.json"
+        bilibili = await BilibiliSubtitleSource(
+            self.languages, cookies_file=cookies_file, policy=self.policy,
+        ).acquire_if_available(source, paths, cancel_check=cancel_check, progress=progress)
+        if bilibili is not None:
+            return bilibili
         metadata = read_json(paths.metadata / "ytdlp.json")
         errors: list[str] = []
-        if not isinstance(metadata, dict) or metadata.get("_video2doc_source_url", source) != source:
+        # Ordinary video metadata may omit subtitles. An empty guest result is also
+        # stale after sign-in, so always run a subtitle-aware probe on a cache miss.
+        if (not isinstance(metadata, dict) or metadata.get("_video2doc_source_url", source) != source
+                or not _subtitle_tracks(metadata, self.languages, self.policy)):
             try:
-                metadata = await self._load_metadata(source, paths, cancel_check=cancel_check)
+                metadata = await self._load_metadata(
+                    source, paths, cancel_check=cancel_check, runner=runner, cookies_file=cookies_file,
+                )
             except PipelineError as exc:
-                if exc.code in {"PROCESS_CANCELLED", "backend_shutdown"}:
+                if exc.code in {"PROCESS_CANCELLED", "backend_shutdown", "MEDIA_LOGIN_REQUIRED", "MEDIA_PLAYLIST"}:
                     raise
                 errors.append(exc.technical_detail or exc.user_message)
                 metadata = {}
-        for index, (language, source_kind) in enumerate(_subtitle_tracks(metadata, self.languages)[:6]):
+        for index, (language, source_kind) in enumerate(_subtitle_tracks(metadata, self.languages, self.policy)[:6]):
             await _ensure_subtitle_active(cancel_check)
             # Each attempt owns a fresh directory: incomplete or stale tracks cannot win selection.
             destination = paths.source / "subtitles" / uuid4().hex
             destination.mkdir(parents=True, exist_ok=True)
             try:
-                await self.runner.run([
+                await runner.run([
                     self.executable, "--newline", "--no-playlist", "--no-warnings",
                     "--ignore-no-formats-error", "--skip-download",
                     *( ["--write-subs", "--no-write-auto-subs"] if source_kind == "manual"
@@ -130,7 +198,9 @@ class YtDlpSubtitleSource:
                     "--sub-format", "srt/vtt/ass/json3/best",
                     "--retries", "3", "--extractor-retries", "3", "--socket-timeout", "20",
                     "--retry-sleep", "http:exp=1:4", "--retry-sleep", "extractor:exp=1:4",
-                    "--output", str(destination / "source.%(ext)s"), *authentication_options(source), source,
+                    "--output", str(destination / "source.%(ext)s"),
+                    *platform_options(source, self.executable), *authentication_options(source, cookies_file=cookies_file,
+                                            allow_invalid=self.auto_login), source,
                 ], cwd=paths.root, log_dir=paths.logs, log_name=f"ytdlp_subtitles_{index}",
                     timeout_seconds=min(120, get_settings().media_process_timeout_seconds),
                     cancel_check=cancel_check,
@@ -163,18 +233,13 @@ class YtDlpSubtitleSource:
                     return acquisition
                 errors.append(f"{language} ({source_kind}): 没有有效的完整字幕文件")
             except PipelineError as exc:
-                if exc.code in {"PROCESS_CANCELLED", "backend_shutdown"}:
+                if exc.code in {"PROCESS_CANCELLED", "backend_shutdown", "MEDIA_LOGIN_REQUIRED", "MEDIA_PLAYLIST"}:
                     raise
                 errors.append(f"{language}: {exc.technical_detail or exc.user_message}")
                 progress(None, f"{language} 字幕暂不可用，继续尝试备用字幕")
-        bilibili = await BilibiliSubtitleSource(self.languages).acquire_if_available(
-            source, paths, cancel_check=cancel_check, progress=progress,
-        )
-        if bilibili is not None:
-            return bilibili
         raise PipelineError(
             "SUBTITLE_FETCH_FAILED" if errors else "SUBTITLE_NOT_FOUND",
-            "视频链接没有可用的中文或英文字幕（已检查人工字幕和自动字幕，并尝试备用来源）",
+            "未找到符合所选语言及人工/自动偏好的平台字幕；部分字幕需要先登录网站",
             technical_detail="; ".join(errors)[-4000:] or None, retryable=bool(errors),
         )
 
@@ -184,18 +249,21 @@ class YtDlpSubtitleSource:
         paths: WorkspacePaths,
         *,
         cancel_check: CancelCheck,
+        runner: AuthenticatedYtDlpRunner | None = None,
+        cookies_file: str | None = None,
     ) -> dict[str, Any]:
         try:
-            result = await self.runner.run(
+            result = await (runner or self.runner).run(
                 [
                     self.executable,
-                    "--dump-single-json",
+                    "--dump-single-json", "--simulate", "--write-subs", "--write-auto-subs",
                     "--ignore-no-formats-error",
                     "--extractor-retries", "3", "--socket-timeout", "20",
                     "--retry-sleep", "extractor:exp=1:4",
-                    "--no-playlist",
+                    "--no-playlist", "--playlist-end", "1",
                     "--no-warnings",
-                    *authentication_options(source),
+                    *platform_options(source, self.executable), *authentication_options(source, cookies_file=cookies_file,
+                                            allow_invalid=self.auto_login),
                     source,
                 ],
                 cwd=paths.root,
@@ -226,6 +294,8 @@ class YtDlpSubtitleSource:
             metadata = json.loads("\n".join(result.stdout_lines))
             if not isinstance(metadata, dict):
                 raise ValueError("Expected a metadata object")
+            if metadata.get("_type") in {"playlist", "multi_video"}:
+                raise PipelineError("MEDIA_PLAYLIST", "请先解析网页并选择要下载字幕的视频。")
             metadata["_video2doc_source_url"] = source
         except (ValueError, TypeError) as exc:
             raise PipelineError(
@@ -239,7 +309,7 @@ class YtDlpSubtitleSource:
 
 
 class BilibiliSubtitleSource:
-    """Independent fallback for Bilibili player subtitle tracks omitted by yt-dlp."""
+    """Fetch timed subtitles directly from the selected Bilibili player page."""
 
     _BVID_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b", re.IGNORECASE)
 
@@ -247,9 +317,13 @@ class BilibiliSubtitleSource:
         self,
         languages: tuple[str, ...] = DEFAULT_SUBTITLE_LANGUAGES,
         transport: httpx.AsyncBaseTransport | None = None,
+        cookies_file: str | None = None,
+        policy: str = "prefer_manual",
     ) -> None:
         self.languages = languages
         self.transport = transport
+        self.cookies_file = cookies_file
+        self.policy = policy
 
     async def acquire_if_available(
         self,
@@ -259,28 +333,21 @@ class BilibiliSubtitleSource:
         cancel_check: CancelCheck,
         progress: Callable[[float | None, str], None],
     ) -> SubtitleAcquisition | None:
-        hosts = {"bilibili.com", "www.bilibili.com", "m.bilibili.com"}
-        parsed = urlparse(source)
-        if parsed.hostname not in hosts | {"b23.tv", "www.b23.tv"}:
+        link = bilibili_link(source)
+        if link is None:
             return None
         await _ensure_subtitle_active(cancel_check)
         try:
             async with httpx.AsyncClient(
-                timeout=20.0, follow_redirects=True, max_redirects=5,
+                timeout=20.0, follow_redirects=False,
                 headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"},
+                cookies=website_login_manager.request_cookies("https://www.bilibili.com/", self.cookies_file),
                 trust_env=trust_environment_proxy("https://api.bilibili.com"),
                 transport=self.transport,
             ) as client:
-                if parsed.hostname in {"b23.tv", "www.b23.tv"}:
-                    redirected = await _subtitle_get(client, source, cancel_check)
-                    parsed = urlparse(str(redirected.url))
-                    if parsed.hostname not in hosts:
-                        return None
-                match = self._BVID_RE.search(parsed.path)
-                aid = re.search(r"/av(\d+)", parsed.path, re.IGNORECASE)
-                if not match and not aid:
-                    return None
-                identity = {"bvid": match.group(1)} if match else {"aid": aid.group(1)}
+                if link.video_id is None:
+                    link = await BilibiliVideoSource(cookies_file=self.cookies_file)._resolve_short_link(client, link)
+                identity = {"bvid": link.video_id} if link.video_id.startswith("BV") else {"aid": link.video_id[2:]}
                 response = await _subtitle_get(client, "https://api.bilibili.com/x/web-interface/view",
                                                 cancel_check, params=identity)
                 view = response.json()
@@ -288,34 +355,41 @@ class BilibiliSubtitleSource:
                     return None
                 data = view["data"]
                 bvid = str(data.get("bvid") or identity.get("bvid") or "")
-                page_index = int((parse_qs(parsed.query).get("p") or ["1"])[0]) - 1
                 pages = data.get("pages")
-                if page_index < 0 or (isinstance(pages, list) and pages and page_index >= len(pages)):
-                    return None
-                selected_page = pages[page_index] if isinstance(pages, list) and pages else data
+                if isinstance(pages, list) and pages:
+                    selected_page = next((part for index, part in enumerate(pages, 1)
+                                          if isinstance(part, dict) and part.get("page", index) == link.page), None)
+                else:
+                    selected_page = data if link.page == 1 else None
                 if not isinstance(selected_page, dict) or not selected_page.get("cid"):
                     return None
                 cid = selected_page["cid"]
+                player_identity = {"bvid": bvid} if bvid else identity
                 for endpoint in ("/x/player/wbi/v2", "/x/player/v2"):
                     try:
                         response = await _subtitle_get(client, "https://api.bilibili.com" + endpoint,
-                                                       cancel_check, params={**identity, "cid": cid})
+                                                       cancel_check, params={**player_identity, "cid": cid})
                         payload = response.json()
+                        if isinstance(payload, dict) and payload.get("code") == -101:
+                            raise _BilibiliSubtitleLoginRequired()
                         info = payload.get("data") if isinstance(payload, dict) else None
                         subtitle = info.get("subtitle") if isinstance(info, dict) else None
                         raw_items = (subtitle.get("subtitles") or subtitle.get("list")) if isinstance(subtitle, dict) else None
                         remaining = [item for item in raw_items if isinstance(item, dict)] if isinstance(raw_items, list) else []
+                        if (isinstance(info, dict) and info.get("need_login_subtitle") is True
+                                and info.get("login_mid") in (None, 0, "0") and not remaining):
+                            raise _BilibiliSubtitleLoginRequired()
                     except (httpx.HTTPError, ValueError, TypeError):
                         continue
                     for _ in range(min(6, len(remaining))):
-                        selected = _select_bilibili_subtitle(remaining, self.languages)
+                        selected = _select_bilibili_subtitle(remaining, self.languages, self.policy)
                         if selected is None:
                             break
                         remaining.remove(selected)
                         url = str(selected.get("subtitle_url") or selected.get("url") or "").strip()
                         if url.startswith("//"):
                             url = "https:" + url
-                        if not url.startswith("https://"):
+                        if not _safe_bilibili_subtitle_url(url):
                             continue
                         try:
                             body_response = await _subtitle_get(client, url, cancel_check)
@@ -335,23 +409,27 @@ class BilibiliSubtitleSource:
                         manifest_path = paths.metadata / "subtitle_acquisition.json"
                         acquisition = SubtitleAcquisition(
                             path=str(destination.resolve()), language=language,
-                            source_kind="automatic" if (selected.get("ai_type") or language.startswith("ai-")) else "manual",
+                            source_kind=_bilibili_track_kind(selected),
                             subtitle_format="srt", sha256=hashlib.sha256(content).hexdigest(),
                             size_bytes=len(content), manifest_path=str(manifest_path), provider="bilibili-player-api",
                         )
                         write_json(paths.metadata / "bilibili_subtitle.json", body_payload)
                         write_json(paths.metadata / "ytdlp.json", {
                             "_video2doc_source_url": source, "id": bvid or str(identity.get("aid")),
-                            "title": data.get("title"), "duration": selected_page.get("duration") or data.get("duration"),
+                            "title": (f"P{link.page} {selected_page.get('part')} — {data.get('title')}"
+                                      if isinstance(pages, list) and len(pages) > 1 else data.get("title")),
+                            "duration": selected_page.get("duration") or data.get("duration"),
                             "webpage_url": source, "extractor": "bilibili-player-api",
                         })
                         write_json(manifest_path, {
                             "schema_version": 2, "source_url": source, "bvid": bvid, "cid": cid,
+                            "page": link.page, "track_id": selected.get("id"), "policy": self.policy,
+                            "track_url_host": urlparse(url).hostname,
                             "language_priority": list(self.languages), **acquisition.to_dict(),
                         })
                         progress(1.0, f"已从 B 站播放器接口抓取字幕：{language}")
                         return acquisition
-        except (httpx.HTTPError, ValueError, TypeError) as exc:
+        except (httpx.HTTPError, ValueError, TypeError, AppError) as exc:
             progress(None, f"B 站播放器字幕接口暂不可用：{type(exc).__name__}")
         return None
 
@@ -567,29 +645,51 @@ class EmbeddedCaptionOcrSource:
 def _select_bilibili_subtitle(
     items: list[dict[str, Any]],
     priorities: tuple[str, ...],
+    policy: str = "prefer_manual",
 ) -> dict[str, Any] | None:
-    if not items:
-        return None
-    priority_map = {value.casefold(): index for index, value in enumerate(priorities)}
+    candidates = [item for item in items if _track_allowed(
+        str(item.get("lan") or item.get("lang") or ""), _bilibili_track_kind(item), priorities, policy,
+    )]
+    return min(candidates, key=lambda item: _track_rank(
+        str(item.get("lan") or item.get("lang") or ""), _bilibili_track_kind(item), priorities,
+    ), default=None)
 
-    def rank(item: dict[str, Any]) -> tuple[int, int, str]:
-        language = str(item.get("lan") or item.get("lang") or "").casefold().removeprefix("ai-")
-        exact = priority_map.get(language)
-        if exact is None:
-            exact = min(
-                (
-                    index
-                    for value, index in priority_map.items()
-                    if language.startswith(value + "-") or value.startswith(language + "-")
-                ),
-                default=len(priority_map) + 10,
-            )
-        automatic = int(bool(item.get("ai_type") or item.get("ai_status") or str(item.get("lan", "")).startswith("ai-")))
-        # Manual Chinese first, then automatic Chinese, then English.
-        return (0 if language.startswith("zh") else 2) + automatic, exact, language
 
-    selected = min(items, key=rank)
-    return selected if rank(selected)[1] < len(priority_map) + 10 else None
+def _bilibili_track_kind(item: dict) -> str:
+    language = str(item.get("lan") or item.get("lang") or "").casefold()
+    return "automatic" if (item.get("ai_type") or item.get("ai_status") or language.startswith("ai-")) else "manual"
+
+
+def _safe_bilibili_subtitle_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname or ""
+        port = parsed.port
+    except ValueError:
+        return False
+    return (parsed.scheme == "https" and not parsed.username and not parsed.password
+            and port in {None, 443}
+            and any(host == domain or host.endswith("." + domain) for domain in ("hdslb.com", "bilibili.com")))
+
+
+def _language_group(language: str) -> str:
+    base = language.casefold().removeprefix("ai-").split("-", 1)[0]
+    return {"jp": "ja", "jpn": "ja", "eng": "en"}.get(base, base)
+
+
+def _track_allowed(language: str, kind: str, priorities: tuple[str, ...], policy: str) -> bool:
+    if policy == "manual_only" and kind != "manual" or policy == "automatic_only" and kind != "automatic":
+        return False
+    base = _language_group(language)
+    return bool(base) and any(_language_group(value) == base for value in priorities)
+
+
+def _track_rank(language: str, kind: str, priorities: tuple[str, ...]) -> tuple[int, int, int, str]:
+    normalized = language.casefold().removeprefix("ai-")
+    base = _language_group(language)
+    groups = list(dict.fromkeys(_language_group(value) for value in priorities))
+    exact = {value.casefold(): index for index, value in enumerate(priorities)}
+    return (groups.index(base), int(kind == "automatic"), exact.get(normalized, len(exact)), normalized)
 
 
 def _render_srt(cues: list[tuple[float, float, str]]) -> str:
@@ -865,18 +965,14 @@ def _load_subtitle_acquisition(
         return None
 
 
-def _subtitle_tracks(metadata: dict, priorities: tuple[str, ...]) -> list[tuple[str, str]]:
+def _subtitle_tracks(metadata: dict, priorities: tuple[str, ...], policy: str = "prefer_manual") -> list[tuple[str, str]]:
     tracks = []
-    order = {language.casefold(): index for index, language in enumerate(priorities)}
-    for prefix in ("zh", "en"):
-        for key, kind in (("subtitles", "manual"), ("automatic_captions", "automatic")):
-            source = metadata.get(key)
-            if isinstance(source, dict):
-                candidates = [lang for lang, entries in source.items()
-                              if isinstance(lang, str) and lang.casefold().startswith(prefix) and entries]
-                tracks.extend((lang, kind) for lang in sorted(
-                    candidates, key=lambda lang: (order.get(lang.casefold(), 99), lang.casefold())))
-    return tracks
+    for key, kind in (("subtitles", "manual"), ("automatic_captions", "automatic")):
+        source = metadata.get(key)
+        if isinstance(source, dict):
+            tracks.extend((lang, kind) for lang, entries in source.items()
+                          if isinstance(lang, str) and entries and _track_allowed(lang, kind, priorities, policy))
+    return sorted(tracks, key=lambda track: _track_rank(*track, priorities))
 
 
 def _source_kind_label(value: str) -> str:

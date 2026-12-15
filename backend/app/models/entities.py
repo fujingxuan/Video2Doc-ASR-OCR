@@ -163,6 +163,8 @@ class AppSetting(TimestampMixin, Base):
     data_path: Mapped[str | None] = mapped_column(Text)
     ffmpeg_path: Mapped[str | None] = mapped_column(Text)
     ytdlp_path: Mapped[str | None] = mapped_column(Text)
+    ytdlp_cookies_file: Mapped[str | None] = mapped_column(Text)
+    ytdlp_auto_login: Mapped[bool] = mapped_column(Boolean, default=True)
     ocr_command: Mapped[str | None] = mapped_column(Text)
     last_profile_id: Mapped[int | None] = mapped_column(
         ForeignKey("processing_profiles.id", ondelete="SET NULL"), nullable=True

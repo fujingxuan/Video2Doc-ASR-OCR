@@ -13,6 +13,7 @@ from app.schemas.api import (
     TaskRead,
 )
 from app.pipeline.model_usage import stage_model_usage
+from app.storage.export_paths import EXPORT_FOLDERS, configured_export_target
 from app.storage.workspace import list_artifacts, read_json
 from pathlib import Path
 
@@ -90,8 +91,11 @@ def _model_label(name: str, capabilities: list[str]) -> str:
 
 
 def settings_read(item: AppSetting) -> SettingsRead:
+    vault, inbox = configured_export_target(item)
     return SettingsRead(
         id=item.id,
+        default_export_root=str(Path(vault) / inbox),
+        export_folders=EXPORT_FOLDERS,
         oneapi_base_url=item.oneapi_base_url,
         api_key_configured=False,
         obsidian_vault_path=item.obsidian_vault_path,
@@ -99,6 +103,8 @@ def settings_read(item: AppSetting) -> SettingsRead:
         data_path=item.data_path,
         ffmpeg_path=item.ffmpeg_path,
         ytdlp_path=item.ytdlp_path,
+        ytdlp_cookies_file=item.ytdlp_cookies_file,
+        ytdlp_auto_login=item.ytdlp_auto_login,
         ocr_command=item.ocr_command,
         last_profile_id=item.last_profile_id,
         last_task_config=item.last_task_config,
@@ -202,6 +208,7 @@ def task_detail(item: Task) -> TaskDetail:
     ]
     return TaskDetail(
         **base,
+        download_result=(read_json(workspace / "05_output" / "download.json") if workspace else None),
         snapshot=SnapshotRead(
             schema_version=item.snapshot.schema_version,
             snapshot_json=item.snapshot.snapshot_json,

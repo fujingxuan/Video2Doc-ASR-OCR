@@ -1,5 +1,7 @@
 import type {
   AppSettings,
+  BilibiliPreview,
+  WebPreview,
   CacheClearResult,
   Capability,
   GatewayConfig,
@@ -51,8 +53,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     let message = `请求失败 (${response.status})`;
     try {
-      const body = (await response.json()) as { error?: { message?: string }; detail?: string };
-      message = body.error?.message ?? body.detail ?? message;
+      const body = (await response.json()) as {
+        error?: { message?: string };
+        detail?: string | { msg?: string }[];
+      };
+      message = body.error?.message ?? (Array.isArray(body.detail)
+        ? body.detail.map(item => item.msg ?? "输入无效").join("；")
+        : body.detail) ?? message;
     } catch {
       // The status code remains actionable when a non-JSON response is returned.
     }
@@ -63,6 +70,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  openSubtitleCleaner: () =>
+    request<void>("/system/subtitle-cleaner", {
+      method: "POST", headers: { "X-Video2Doc-Action": "open-subtitle-cleaner" },
+    }),
+  previewWeb: (source: string, start: number, signal?: AbortSignal, collection = false) =>
+    request<WebPreview>(`/media/preview?start=${start}&collection=${collection}`, {
+      method: "POST", body: JSON.stringify({ source }), signal,
+    }),
+  previewBilibili: (source: string, signal?: AbortSignal) =>
+    request<BilibiliPreview>("/media/bilibili/preview", {
+      method: "POST", body: JSON.stringify({ source }), signal,
+    }),
   health: () =>
     request<{ status: string; version: string; database: string; queue_worker: string }>(
       "/health",
@@ -119,6 +138,9 @@ export const api = {
     request<AppSettings>("/settings", { method: "PUT", body: JSON.stringify(payload) }),
   tasks: () => request<Task[]>("/tasks"),
   task: (id: number) => request<TaskDetail>(`/tasks/${id}`),
+  websiteLogin: (id: number) => request<{ site: string; state: string; message: string }>(`/tasks/${id}/website-login`),
+  openWebsiteLogin: (id: number) => request<{ site: string; state: string; message: string }>(`/tasks/${id}/website-login`, { method: "POST" }),
+  continueWebsiteLogin: (id: number) => request<{ message: string }>(`/tasks/${id}/website-login/continue`, { method: "POST" }),
   taskFrames: (id: number) => request<Record<string, unknown>>(`/tasks/${id}/frames`),
   taskOcr: (id: number) => request<Record<string, unknown>>(`/tasks/${id}/ocr`),
   taskTimeline: (id: number) => request<Record<string, unknown>>(`/tasks/${id}/timeline`),
@@ -160,6 +182,7 @@ export const api = {
   purgeExpiredTasks: () => request<{
     deleted: TaskDeleteResult[]; skipped: Array<{ task_id: number; reason: string }>;
   }>("/tasks/trash/purge-expired", { method: "POST" }),
+  pauseDownload: (id: number) => request<Task>(`/tasks/${id}/pause`, { method: "POST" }),
   cancelTask: (id: number) => request<Task>(`/tasks/${id}/cancel`, { method: "POST" }),
   retryTask: (id: number) => request<Task>(`/tasks/${id}/retry`, { method: "POST" }),
   queue: () => request<QueueState>("/queue"),

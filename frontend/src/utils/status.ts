@@ -9,6 +9,7 @@ const LABELS: Record<TaskStatus, string> = {
   FAILED: "失败",
   CANCELLED: "已取消",
   INTERRUPTED: "已中断",
+  PAUSED: "已暂停",
 };
 
 export function statusLabel(status: TaskStatus): string {

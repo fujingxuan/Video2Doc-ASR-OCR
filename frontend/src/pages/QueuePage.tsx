@@ -9,7 +9,7 @@ import { formatDate, statusLabel } from "../utils/status";
 import { virtualRows } from "../utils/taskFeed";
 
 const TERMINAL = new Set(["COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED"]);
-const STATUSES: TaskStatus[] = ["QUEUED", "PROCESSING", "WAITING_REVIEW", "COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED"];
+const STATUSES: TaskStatus[] = ["QUEUED", "PROCESSING", "WAITING_REVIEW", "COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED", "PAUSED"];
 type Confirmation = { kind: "purge"; ids: number[] } | { kind: "expired" } | { kind: "cache"; all: boolean };
 
 export function QueuePage({ trashed = false }: { trashed?: boolean }) {
@@ -134,7 +134,7 @@ export function QueuePage({ trashed = false }: { trashed?: boolean }) {
     />}
     <header className="page-header">
       <div>
-        <p className="eyebrow">{trashed ? "可恢复的任务与文件" : "转写 1 个 · 音频预取 1 个"}</p>
+        <p className="eyebrow">{trashed ? "可恢复的任务与文件" : "最多同时处理 2 个任务"}</p>
         <h1>{trashed ? "回收站" : "任务队列"}</h1>
         <p>{trashed ? "生成文件原位保留；满 30 天后可手动清理过期项。恢复等待中的任务后会继续排队。" : "搜索和筛选历史任务。移入回收站后可撤销或恢复，运行中的任务需先取消。"}</p>
       </div>
@@ -199,6 +199,7 @@ export function QueuePage({ trashed = false }: { trashed?: boolean }) {
                   {task.status === "WAITING_REVIEW" && <button onClick={() => { window.location.hash = `/tasks/${task.id}`; }}>校对 / 完成</button>}
                   {task.status === "QUEUED" && !task.review_submission_path && <button onClick={() => { window.location.hash = `/tasks/${task.id}/edit`; }}>编辑</button>}
                   {["QUEUED", "PROCESSING", "WAITING_REVIEW"].includes(task.status) && <button disabled={working} onClick={() => void act(task, "cancel")}>取消</button>}
+                  {task.status === "PAUSED" && <button disabled={working} onClick={() => void act(task, "retry")}>继续下载</button>}
                   {["FAILED", "INTERRUPTED"].includes(task.status) && <button disabled={working} onClick={() => void act(task, "retry")}>重试</button>}
                   {!["PROCESSING", "DELETING"].includes(task.status) && <button disabled={working} onClick={() => void move([task.id], "trash")}>移入回收站</button>}
                 </>}

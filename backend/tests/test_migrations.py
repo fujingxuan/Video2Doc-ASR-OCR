@@ -57,7 +57,7 @@ def test_alembic_upgrades_and_downgrades_document_export_head(tmp_path: Path) ->
             ).fetchall()
         }
 
-    assert revision == ("0014_pipeline_lanes",)
+    assert revision == ("0015_ytdlp_cookies_file",)
     assert {
         "frames_manifest_path",
         "ocr_timeline_path",
@@ -76,6 +76,8 @@ def test_alembic_upgrades_and_downgrades_document_export_head(tmp_path: Path) ->
     )
     assert "secret_ciphertext" in gateway_columns
     assert "auto_clear_task_cache" in setting_columns
+    assert "ytdlp_cookies_file" in setting_columns
+    assert "ytdlp_auto_login" in setting_columns
 
     downgrade = subprocess.run(
         [sys.executable, "-m", "alembic", "downgrade", "0006_ocr_fusion_artifacts"],

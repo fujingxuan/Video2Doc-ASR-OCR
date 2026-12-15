@@ -4,10 +4,11 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
-from app.core.config import get_settings
+from app.core.config import REPOSITORY_DIR, get_settings
 from app.core.errors import ConflictError, PipelineError
 from app.models import AppSetting
 from app.providers.ytdlp_options import default_ytdlp_executable
@@ -34,6 +35,32 @@ def media_tool_status(settings: AppSetting) -> dict[str, Any]:
         "api_prefix": runtime.api_prefix,
         "port": int(os.getenv("VIDEO2DOC_PORT", "8000")),
     }
+
+
+def launch_subtitle_cleaner() -> None:
+    """The local editor owns its files and can stay open after Video2Doc exits."""
+    if os.name != "nt":
+        raise ConflictError("字幕清洗窗口需要 Windows。也可以直接运行独立 Python 脚本。")
+    if getattr(sys, "frozen", False):
+        program = Path(sys.executable).resolve().parent / "SubtitleCleaner" / "SubtitleCleaner.exe"
+        command = [str(program)]
+    else:
+        program = REPOSITORY_DIR / "tools" / "subtitle_cleaner" / "SubtitleCleaner.py"
+        command = [sys.executable, "-I", "-B", str(program)]
+    if not program.is_file():
+        raise ConflictError("找不到字幕清洗工具，请完整解压 Video2Doc 便携包。")
+    try:
+        subprocess.Popen(
+            command,
+            cwd=program.parent,
+            env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except OSError as exc:
+        raise ConflictError("无法启动字幕清洗，请检查程序目录与运行权限。") from exc
 
 
 def select_media_files() -> list[str]:

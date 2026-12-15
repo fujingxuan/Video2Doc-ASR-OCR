@@ -23,6 +23,7 @@ from app.documents.exporter import ExportConfig, ExportResult, export_document_b
 from app.documents.faithfulness import validate_document_faithfulness
 from app.documents.ir import Document
 from app.models import (
+    AppSetting,
     DocumentArtifact,
     MarkdownExport,
     Task,
@@ -68,12 +69,14 @@ from app.providers.subtitles import (
     EmbeddedCaptionOcrSource,
     YtDlpSubtitleSource,
     import_subtitle,
+    subtitle_languages,
 )
 from app.providers.ocr_timeline import (
     build_ocr_timeline,
     recognize_retained_frames,
     save_ocr_timeline,
 )
+from app.storage.export_paths import export_directory
 from app.storage.workspace import (
     WorkspacePaths,
     append_task_log,
@@ -88,6 +91,9 @@ logger = logging.getLogger(__name__)
 
 
 STAGE_RANGES: dict[str, tuple[int, int]] = {
+    "DOWNLOAD_ACQUIRE": (2, 75),
+    "DOWNLOAD_CONVERT": (75, 90),
+    "DOWNLOAD_EXPORT": (90, 99),
     "INPUT_VALIDATE": (0, 2),
     "MEDIA_ACQUIRE": (2, 9),
     "MEDIA_PROBE": (9, 14),
@@ -244,6 +250,10 @@ async def run_real_pipeline(task_id: int) -> None:
         source_type = task.source_type
         attempt = task.attempt
         review_submission_path = task.review_submission_path
+        # Login credentials are resolved anew on every attempt, including old failed tasks.
+        app_settings = session.get(AppSetting, 1)
+        cookies_file = app_settings.ytdlp_cookies_file if app_settings else None
+        auto_login = app_settings.ytdlp_auto_login if app_settings else True
     paths = WorkspacePaths.from_root(workspace)
     paths.create()
     tracker = StageTracker(task_id, workspace, snapshot)
@@ -262,6 +272,30 @@ async def run_real_pipeline(task_id: int) -> None:
 
     admitted = False
     try:
+        if snapshot.get("output_mode", "DOCUMENT") != "DOCUMENT":
+            from app.pipeline.downloads import run_download
+
+            result = await run_download(
+                task_id=task_id, source=source, source_type=source_type, paths=paths,
+                snapshot=snapshot, tracker=tracker, cancelled=cancelled,
+                cookies_file=cookies_file, auto_login=auto_login,
+            )
+            with SessionLocal() as session:
+                download_task = session.get(Task, task_id)
+                if download_task:
+                    download_task.output_path = result["output_path"]
+                    download_task.export_path = result["export_path"]
+                    download_task.title = str(result["title"])[:300]
+                    media_info_path = paths.metadata / "media_info.json"
+                    if media_info_path.is_file():
+                        download_task.media_info_path = str(media_info_path)
+                    session.commit()
+            tracker.start("FINALIZE", message="正在完成下载任务")
+            index_path = write_artifact_index(workspace)
+            tracker.complete(message="下载完成", output_artifacts=[result["output_path"]])
+            _complete_task(task_id, result["output_path"], None, index_path, export_path=result["export_path"])
+            write_task_state(workspace, {"task_id": task_id, "status": "COMPLETED", "stage": "COMPLETED", "progress": 100})
+            return
         if review_submission_path or snapshot.get("processing", {}).get("text_source") == "SUBTITLE":
             await processing_admission.acquire(task_id, cancelled)
             admitted = True
@@ -320,7 +354,11 @@ async def run_real_pipeline(task_id: int) -> None:
             and kind == "URL"
         ):
             try:
-                subtitle = await YtDlpSubtitleSource(ytdlp_executable).acquire(
+                subtitle = await YtDlpSubtitleSource(
+                    ytdlp_executable, cookies_file=cookies_file, auto_login=auto_login,
+                    languages=subtitle_languages(snapshot.get("download_options", {}).get("subtitle_language", "auto")),
+                    policy=snapshot.get("download_options", {}).get("subtitle_policy", "prefer_manual"),
+                ).acquire(
                     normalized_source,
                     paths,
                     cancel_check=cancelled,
@@ -347,7 +385,7 @@ async def run_real_pipeline(task_id: int) -> None:
                 else:
                     tracker.progress(1.0, "平台字幕获取完成；已跳过完整视频下载")
             except PipelineError as exc:
-                if exc.code in {"PROCESS_CANCELLED", "backend_shutdown"}:
+                if exc.code in {"PROCESS_CANCELLED", "backend_shutdown", "MEDIA_LOGIN_REQUIRED"}:
                     raise
                 subtitle_preflight_error = exc
                 append_task_log(workspace, f"平台字幕未获取成功：{exc.code}: {exc.user_message}")
@@ -379,6 +417,8 @@ async def run_real_pipeline(task_id: int) -> None:
             acquisition = await MediaSourceResolver(
                 ytdlp_executable,
                 audio_only=not processing.get("ocr_enabled") and not subtitle_mode,
+                cookies_file=cookies_file,
+                auto_login=auto_login,
             ).acquire(
                 normalized_source,
                 kind,
@@ -459,7 +499,9 @@ async def run_real_pipeline(task_id: int) -> None:
                 try:
                     if subtitle_preflight_error is not None:
                         raise subtitle_preflight_error
-                    subtitle = await YtDlpSubtitleSource(ytdlp_executable).acquire(
+                    subtitle = await YtDlpSubtitleSource(
+                        ytdlp_executable, cookies_file=cookies_file, auto_login=auto_login,
+                    ).acquire(
                         normalized_source,
                         paths,
                         cancel_check=cancelled,
@@ -1122,9 +1164,16 @@ async def run_real_pipeline(task_id: int) -> None:
             if exc.code == "PROCESS_CANCELLED"
             else ("INTERRUPTED" if exc.code == "backend_shutdown" else "FAILED")
         )
+        if status in {"CANCELLED", "INTERRUPTED"}:
+            with SessionLocal() as session:
+                stopped_task = session.get(Task, task_id)
+                if stopped_task and stopped_task.error_code == "pause_requested":
+                    status = "PAUSED"
+                    exc = PipelineError("download_paused", "下载已暂停，可继续下载", stage=exc.stage, retryable=True)
         tracker.fail(exc, status)
         _finish_task(task_id, status, exc)
     except OSError as exc:
+        logger.exception("File or runtime operation failed for task %s at %s", task_id, tracker.stage)
         failure = PipelineError(
             "WORKSPACE_ERROR",
             "无法读写任务工作区",
@@ -1606,15 +1655,15 @@ async def _render_document_outputs(
 def _export_snapshot(snapshot: dict) -> ExportConfig:
     raw = snapshot.get("export")
     if isinstance(raw, dict):
-        return ExportConfig.model_validate(raw)
-    inbox = Path(str((snapshot.get("paths") or {}).get("inbox") or "")).resolve()
-    return ExportConfig(
-        vault_path=str(inbox.parent),
-        inbox_relative_path=inbox.name,
-        filename_template="{title}",
-        conflict_policy="rename",
-        keep_json_sidecar=True,
-    )
+        config = ExportConfig.model_validate(raw)
+    else:
+        inbox = Path(snapshot["paths"]["inbox"]).resolve()
+        config = ExportConfig(vault_path=str(inbox.parent), inbox_relative_path=inbox.name)
+    # Keep the remembered root unchanged. The entire document bundle moves
+    # together so image links remain relative to its Markdown file.
+    vault = Path(config.vault_path)
+    directory = export_directory(vault / config.inbox_relative_path, "DOCUMENT")
+    return config.model_copy(update={"inbox_relative_path": directory.relative_to(vault).as_posix()})
 
 
 def _record_document_and_edit(
@@ -1720,7 +1769,7 @@ def _current_stage(session, task_id: int, attempt: int, stage: str) -> TaskStage
 def _complete_task(
     task_id: int,
     output_path: str,
-    transcript_path: str,
+    transcript_path: str | None,
     index_path: Path,
     *,
     frames_manifest_path: str | None = None,

@@ -360,6 +360,8 @@ def test_url_chinese_subtitle_skips_asr_and_exports_timestamp_free_markdown(
     assert subtitle_stage["model_usage"][0]["model_name"] is None
     assert completed["transcript_preview"]["provider"] == "yt-dlp-subtitle"
     assert completed["transcript_preview"]["text"] == ("第一段中文字幕。\n第二段保留完整内容。")
+    assert Path(completed["export_path"]).parent == export_directory / "文档"
+    assert Path(completed["export_path"]).with_suffix(".docx").is_file()
     markdown = Path(completed["export_path"]).read_text(encoding="utf-8")
     assert "第一段中文字幕。" in markdown
     assert "[00:00:" not in markdown

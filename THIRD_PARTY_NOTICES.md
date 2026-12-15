@@ -18,6 +18,9 @@ Regenerate using `backend\.venv\Scripts\python.exe scripts\collect_release_licen
 after installing the project dependencies. The first run downloads versioned Python and
 OpenSSL notices from their official repositories; subsequent runs reuse those files.
 
+The standalone subtitle cleaner uses Python, Tk and the PyInstaller bootloader.
+Its notices are in the 许可 folder inside SubtitleCleaner (source in tools/subtitle_cleaner).
+
 ## External programs and models
 
 The public Windows package does not include FFmpeg, ffprobe, yt-dlp, ASR/OCR weights or

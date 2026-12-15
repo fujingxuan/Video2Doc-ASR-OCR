@@ -1,0 +1,21 @@
+WEBVTT
+Kind: captions
+Language: zh-CN
+
+NOTE 说明文字不属于字幕
+只输出下面的正文
+
+STYLE
+::cue { color: white }
+
+a
+00:00.100 --> 00:02.500 align:start position:10%
+<c.green>我们先看这个例子</c>
+
+b
+00:02.400 --> 00:04.200
+我们先看这个例子<00:02.800><c>，再列方程。</c>
+
+c
+00:04.200 --> 00:07.000
+<v 王老师>请核对 3.14 和 x &lt; y。</v>

@@ -295,7 +295,7 @@ async def test_ytdlp_retries_with_bounded_fallback_and_removes_orphaned_stream(
     assert "bestaudio[abr<=128]" in download_calls[1][download_calls[1].index("--format") + 1]
     assert Path(acquired.local_media_path).read_bytes() == b"fallback-media"
     assert not (paths.media / "source.f100026.mp4").exists()
-    assert any("备用音频格式" in message for _fraction, message in updates)
+    assert any("刷新地址" in message for _fraction, message in updates)
     assert updates[-1] == (1.0, "媒体下载完成")
 
 

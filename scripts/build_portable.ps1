@@ -106,6 +106,15 @@ if (Test-Path -LiteralPath $pyinstallerOutput) {
 New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 $separator = [IO.Path]::PathSeparator
+$runtimeResourceArgs = @()
+# Some Python distributions extend ssl.py with an adjacent certificate policy
+# file. Keep that policy intact when ssl.py is relocated into the frozen app.
+$sslPolicy = [string](& $python -c 'from pathlib import Path; import ssl; p = Path(ssl.__file__).with_name("codex-rejected-cas.pem"); print(str(p) if p.is_file() else "")')
+if ($LASTEXITCODE -ne 0) { throw 'Could not inspect Python SSL runtime resources.' }
+$sslPolicy = $sslPolicy.Trim()
+if (-not [string]::IsNullOrWhiteSpace($sslPolicy)) {
+    $runtimeResourceArgs = @('--add-data', "$sslPolicy${separator}.")
+}
 $addFrontend = "$frontend\dist${separator}frontend_dist"
 $appIcon = Join-Path $frontend 'public\video2doc.ico'
 & $python (Join-Path $repoRoot 'scripts\create_app_icon.py')
@@ -133,6 +142,7 @@ try {
         --add-data $addAlembic `
         --add-data $addModelRuntime `
         --add-data $addPrompts `
+        @runtimeResourceArgs `
         @downloaderArgs `
         --hidden-import uvicorn.logging `
         --hidden-import uvicorn.loops.auto `
@@ -178,6 +188,9 @@ Copy-Item -LiteralPath $license -Destination $portable
 Copy-Item -LiteralPath $thirdPartyNotices -Destination $portable
 Copy-Item -LiteralPath $thirdPartyLicenses -Destination $portable -Recurse
 
+& $python (Join-Path $repoRoot 'scripts\build_subtitle_cleaner.py') --portable $absolutePortable --work (Join-Path $work 'subtitle-cleaner')
+if ($LASTEXITCODE -ne 0) { throw "Subtitle cleaner build or smoke test failed." }
+
 $downloaderReadme = if ($BundleYtDlp) {
     "yt-dlp is bundled. Its separate license and source requirements apply; the build switch does not prepare or verify the required materials."
 }
@@ -193,6 +206,8 @@ Video2Doc Portable
 2. A standalone Video2Doc window opens automatically.
 3. Close that window with X to stop the Video2Doc backend started by it.
 4. Starting Video2Doc again while it is running does not open another window.
+5. Open the local subtitle cleaner from the sidebar or run SubtitleCleaner\SubtitleCleaner.exe.
+   TXT, SRT and VTT cleanup works offline without a model or media tools.
 
 Application data:
   %LOCALAPPDATA%\Video2Doc
@@ -205,11 +220,26 @@ External requirements for real tasks:
   $downloaderReadme
 
 License materials:
-  LICENSE, THIRD_PARTY_NOTICES.md, and third_party_licenses/.
+  LICENSE, THIRD_PARTY_NOTICES.md, third_party_licenses/ and the notices in SubtitleCleaner/.
 
 The application never stops independently managed Docker OCR containers.
 "@
 Set-Content -LiteralPath (Join-Path $portable "PORTABLE_README.txt") -Value $readme -Encoding UTF8
+
+$checkHome = Join-Path $work ("portable-check-" + [Guid]::NewGuid().ToString('N'))
+$checkProcess = Start-Process -FilePath (Join-Path $portable 'Video2Doc.exe') `
+    -ArgumentList @('--check-only', '--no-browser', '--app-home', ('"' + $checkHome + '"')) `
+    -WorkingDirectory $portable -WindowStyle Hidden -PassThru
+if (-not $checkProcess.WaitForExit(30000)) {
+    $checkProcess.Kill()
+    throw 'Portable runtime check timed out. The archive was not created.'
+}
+if ($checkProcess.ExitCode -ne 0) {
+    $checkLog = Join-Path $checkHome 'logs\launcher.log'
+    if (Test-Path -LiteralPath $checkLog) { Get-Content -LiteralPath $checkLog -Tail 25 }
+    throw 'Portable runtime check failed. The archive was not created.'
+}
+Write-Host '[OK] Portable database, frontend resources, and HTTP/TLS transport initialization.'
 
 $archive = Join-Path $distRoot "Video2Doc-Portable.zip"
 if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -Force }

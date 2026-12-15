@@ -9,6 +9,8 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.media_input import normalize_media_url
+
 
 class Capability(StrEnum):
     ASR = "ASR"
@@ -399,6 +401,8 @@ class SettingsUpdate(BaseModel):
     data_path: str | None = None
     ffmpeg_path: str | None = None
     ytdlp_path: str | None = None
+    ytdlp_cookies_file: str | None = Field(default=None, max_length=4096)
+    ytdlp_auto_login: bool = True
     ocr_command: str | None = None
     last_profile_id: int | None = None
     default_markdown_template: str | None = None
@@ -427,6 +431,8 @@ class SettingsUpdate(BaseModel):
 
 class SettingsRead(BaseModel):
     id: int
+    default_export_root: str
+    export_folders: dict[str, str]
     oneapi_base_url: str | None
     api_key_configured: bool
     obsidian_vault_path: str | None
@@ -434,6 +440,8 @@ class SettingsRead(BaseModel):
     data_path: str | None
     ffmpeg_path: str | None
     ytdlp_path: str | None
+    ytdlp_cookies_file: str | None
+    ytdlp_auto_login: bool
     ocr_command: str | None
     last_profile_id: int | None
     last_task_config: dict[str, Any] | None
@@ -475,12 +483,34 @@ class CacheClearRequest(BaseModel):
         return self
 
 
+class BilibiliPreviewRequest(BaseModel):
+    source: str = Field(min_length=1, max_length=8192)
+
+
+class BilibiliPartRead(BaseModel):
+    page: int
+    cid: int
+    title: str
+    duration: float | None
+    source: str
+    task_title: str
+
+
+class BilibiliPreviewRead(BaseModel):
+    source: str
+    title: str
+    bvid: str
+    selected_page: int
+    parts: list[BilibiliPartRead]
+
+
 class TaskInput(BaseModel):
     source: str = Field(min_length=1)
     source_type: Literal["URL", "LOCAL_FILE"]
     title: str | None = Field(default=None, max_length=300)
     simulate_failure: Literal["never", "once", "always"] = "never"
     text_source: Literal["ASR", "SUBTITLE"] = "ASR"
+    original_source: str | None = Field(default=None, max_length=8192)
 
     @field_validator("source")
     @classmethod
@@ -504,10 +534,32 @@ class TaskInput(BaseModel):
     def subtitle_requires_video_url(self) -> TaskInput:
         if self.text_source == "SUBTITLE" and self.source_type != "URL":
             raise ValueError("从视频链接抓取字幕仅支持 URL 输入")
+        if self.source_type == "URL":
+            source = normalize_media_url(self.source)
+            if source != self.source:
+                self.original_source = self.original_source or self.source
+            self.source = source
         return self
 
 
+class DownloadOptions(BaseModel):
+    video_quality: Literal[144, 240, 360, 480, 540, 720, 1080, 1440, 2160, 4320] | None = None
+    video_format_id: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.-]+$")
+    video_format_source: str | None = Field(default=None, max_length=8192)
+    rate_limit_kib: int = Field(default=0, ge=0, le=1048576)
+    include_cover: bool = False
+    subtitle_languages: list[Literal["zh", "en", "ja"]] = Field(default_factory=list, max_length=3)
+    danmaku_format: Literal["xml", "ass"] = "xml"
+    include_danmaku: bool = False
+    audio_format: Literal["mp3", "m4a", "wav", "original"] = "mp3"
+    subtitle_format: Literal["srt", "vtt"] = "srt"
+    subtitle_language: Literal["auto", "zh", "en", "ja"] = "auto"
+    subtitle_policy: Literal["prefer_manual", "manual_only", "automatic_only"] = "prefer_manual"
+
+
 class TaskConfiguration(BaseModel):
+    output_mode: Literal["DOCUMENT", "VIDEO", "AUDIO", "SUBTITLE", "DANMAKU", "COVER"] = "DOCUMENT"
+    download_options: DownloadOptions = Field(default_factory=DownloadOptions)
     profile_id: int | None = None
     config_overrides: dict[str, Any] = Field(default_factory=dict)
     pipeline_mode: Literal["REAL", "SIMULATED"] = "REAL"
@@ -554,9 +606,31 @@ class TaskConfiguration(BaseModel):
 class TaskBatchCreate(TaskConfiguration):
     inputs: list[TaskInput] = Field(min_length=1, max_length=100)
 
+    @model_validator(mode="after")
+    def valid_download_inputs(self) -> TaskBatchCreate:
+        _validate_download_inputs(self, self.inputs)
+        return self
+
 
 class TaskUpdate(TaskConfiguration):
     input: TaskInput
+
+    @model_validator(mode="after")
+    def valid_download_input(self) -> TaskUpdate:
+        _validate_download_inputs(self, [self.input])
+        return self
+
+
+def _validate_download_inputs(config: TaskConfiguration, inputs: list[TaskInput]) -> None:
+    if config.output_mode != "DOCUMENT" and config.pipeline_mode != "REAL":
+        raise ValueError("独立下载只支持真实处理模式")
+    options = config.download_options
+    if config.output_mode == "VIDEO" and options.video_format_id and (
+        len(inputs) != 1 or options.video_format_source != inputs[0].source or options.video_quality is not None
+    ):
+        raise ValueError("指定的视频轨道仅适用于预览时的单个视频，请重新读取画质")
+    if config.output_mode in {"VIDEO", "SUBTITLE", "DANMAKU", "COVER"} and any(item.source_type != "URL" for item in inputs):
+        raise ValueError("下载视频或平台字幕需要网页 URL；本地媒体可选择仅提取音频")
 
 
 class SnapshotRead(BaseModel):
@@ -625,6 +699,7 @@ class TaskPage(BaseModel):
 
 
 class TaskDetail(TaskRead):
+    download_result: dict[str, Any] | None = None
     snapshot: SnapshotRead
     stages: list[StageRead]
     media_info: dict[str, Any] | None = None
@@ -639,6 +714,7 @@ class TaskDetail(TaskRead):
 
 
 class QueueStatus(BaseModel):
+    paused: int = 0
     waiting_review: int = 0
     max_concurrency: int = 2
     running: int

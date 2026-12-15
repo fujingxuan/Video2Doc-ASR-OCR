@@ -5,8 +5,9 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
-from app.core.errors import ConflictError, NotFoundError
+from app.core.errors import ConflictError, NotFoundError, PipelineError
 from app.models import AppSetting, ProcessingProfile
+from app.providers.ytdlp_options import resolve_cookie_file
 from app.schemas.api import SettingsRead, SettingsUpdate
 from app.services.serializers import settings_read
 
@@ -27,6 +28,13 @@ class SettingsService:
     def update(self, payload: SettingsUpdate) -> SettingsRead:
         item = self._get_or_create()
         values = payload.model_dump(exclude_unset=True)
+        if "ytdlp_cookies_file" in values:
+            try:
+                values["ytdlp_cookies_file"] = resolve_cookie_file(
+                    values["ytdlp_cookies_file"] or "", require_absolute=True
+                )
+            except PipelineError as exc:
+                raise ConflictError(exc.user_message) from exc
         profile_id = values.get("last_profile_id")
         if profile_id is not None and self.session.get(ProcessingProfile, profile_id) is None:
             raise NotFoundError("Processing profile", profile_id)

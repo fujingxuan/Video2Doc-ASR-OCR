@@ -41,6 +41,8 @@ def create_uploaded_audio_tasks(
         config = TaskConfiguration.model_validate_json(configuration)
     except ValidationError as exc:
         raise AppError("上传配置无效，请检查任务设置", status_code=422) from exc
+    if config.output_mode not in {"DOCUMENT", "AUDIO"}:
+        raise AppError("上传音频仅支持生成文档或提取音频任务", status_code=422)
     if not 1 <= len(files) <= 20:
         raise AppError("每次可上传 1 至 20 个音频文件", status_code=422)
     for file in files:

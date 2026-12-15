@@ -30,7 +30,7 @@ export function SettingsPage() {
   const save = async () => {
     try {
       setSettings(await api.updateSettings(settings));
-      setMessage("设置已保存；新任务将冻结这些配置。");
+      setMessage("设置已保存；网站登录配置在新任务及失败任务重试时生效，其余处理配置用于新任务。");
       await refreshSystem();
     } catch (reason) {
       setMessage(reason instanceof Error ? reason.message : "保存失败");
@@ -77,7 +77,7 @@ export function SettingsPage() {
     </section>
 
     <section className="panel form-panel settings-form">
-      <h2>Obsidian 导出</h2>
+      <h2>成品目录与 Obsidian 导出</h2>
       <label>Obsidian Vault 绝对路径
         <input
           value={settings.obsidian_vault_path ?? ""}
@@ -85,12 +85,13 @@ export function SettingsPage() {
           onChange={event => update("obsidian_vault_path", event.target.value)}
         />
       </label>
-      <label>默认 Inbox 相对路径
+      <label>默认导出根目录
         <input
           value={settings.inbox_path ?? ""}
-          placeholder="Inbox"
+          placeholder={settings.obsidian_vault_path ? "Inbox" : settings.default_export_root}
           onChange={event => update("inbox_path", event.target.value)}
         />
+        <small>可填写绝对路径。已设置 Vault 时可填写库内相对路径。成品按类型自动分到子文件夹。</small>
       </label>
       <div className="form-grid">
         <label>文件名模板
@@ -207,6 +208,30 @@ export function SettingsPage() {
         />
         新任务默认启用受约束轻度整理
       </label>
+    </section>
+
+    <section className="panel form-panel settings-form" id="website-login">
+      <h2>视频网站登录</h2>
+      <label className="check">
+        <input type="checkbox" checked={settings.ytdlp_auto_login}
+          onChange={event => update("ytdlp_auto_login", event.target.checked)} />
+        自动恢复网站登录
+      </label>
+      <p>优先复用该网站已保存的登录状态及本机浏览器登录；需要扫码、验证码或双重验证时自动打开专用窗口，验证成功后继续任务。</p>
+      <small>专用窗口按网站隔离。登录凭据使用当前 Windows 用户加密保存，不进入任务快照或导出文档。</small>
+      <small>关闭自动恢复后，仍可复用已保存的登录状态或手动指定的 Cookie 文件；不再读取本机浏览器或自动弹出窗口。</small>
+      <details>
+      <summary>手动指定 Cookie 文件（可选）</summary>
+      <label>cookies.txt 文件绝对路径
+        <input
+          value={settings.ytdlp_cookies_file ?? ""}
+          placeholder="C:\\Users\\你的用户名\\Downloads\\youtube-cookies.txt"
+          onChange={event => update("ytdlp_cookies_file", event.target.value)}
+        />
+      </label>
+      <small>使用 Netscape 格式的 cookies.txt；这里只保存文件路径。留空时使用已配置的环境变量。保存后返回失败任务点击重试，无需重建任务。</small>
+      <a href="https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies" target="_blank" rel="noreferrer">查看 YouTube Cookie 导出步骤</a>
+      </details>
     </section>
 
     <section className="panel form-panel settings-form">

@@ -2,9 +2,22 @@ import type { AppSettings } from "../types";
 
 export type SourceType = "URL" | "LOCAL_FILE";
 export type TextSource = "ASR" | "SUBTITLE";
+export type OutputMode = "DOCUMENT" | "VIDEO" | "AUDIO" | "SUBTITLE" | "COVER" | "DANMAKU";
 export type FrameStrategy = "fixed_interval" | "scene_change" | "hybrid";
 
 export interface TaskFormDefaults {
+  outputMode: OutputMode;
+  videoQuality: number | null;
+  exactTrack: {id: string; source: string} | null;
+  includeCover: boolean;
+  includeDanmaku: boolean;
+  danmakuFormat: "xml" | "ass";
+  companionLanguages: string[];
+  rateLimit: number;
+  audioFormat: "mp3" | "m4a" | "wav" | "original";
+  subtitleFormat: "srt" | "vtt";
+  subtitleLanguage: "auto" | "zh" | "en" | "ja";
+  subtitlePolicy: "prefer_manual" | "manual_only" | "automatic_only";
   sourceType: SourceType;
   textSource: TextSource;
   sources: string;
@@ -33,6 +46,7 @@ export function taskFormDefaults(
   includeInput: boolean,
 ): TaskFormDefaults {
   const root = asRecord(snapshot);
+  const download = asRecord(root.download_options);
   const processing = asRecord(root.processing);
   const input = asRecord(root.input);
   const profile = asRecord(root.profile);
@@ -52,6 +66,20 @@ export function taskFormDefaults(
   ) ? rawStrategy : "hybrid";
 
   return {
+    outputMode: ["VIDEO", "AUDIO", "SUBTITLE", "COVER", "DANMAKU"].includes(String(root.output_mode)) ? root.output_mode as OutputMode : "DOCUMENT",
+    videoQuality: typeof download.video_quality === "number" ? download.video_quality : null,
+    exactTrack: includeInput && typeof download.video_format_id === "string" && typeof download.video_format_source === "string"
+      ? {id: download.video_format_id, source: download.video_format_source} : null,
+    includeCover: download.include_cover === true,
+    includeDanmaku: download.include_danmaku === true,
+    danmakuFormat: download.danmaku_format === "ass" ? "ass" : "xml",
+    companionLanguages: Array.isArray(download.subtitle_languages)
+      ? download.subtitle_languages.filter((v): v is string => ["zh", "en", "ja"].includes(v)) : [],
+    rateLimit: numberValue(download.rate_limit_kib, 0),
+    audioFormat: download.audio_format === "original" || download.audio_format === "m4a" || download.audio_format === "wav" ? download.audio_format : "mp3",
+    subtitleFormat: download.subtitle_format === "vtt" ? "vtt" : "srt",
+    subtitleLanguage: ["zh", "en", "ja"].includes(String(download.subtitle_language)) ? download.subtitle_language as "zh" | "en" | "ja" : "auto",
+    subtitlePolicy: download.subtitle_policy === "manual_only" || download.subtitle_policy === "automatic_only" ? download.subtitle_policy : "prefer_manual",
     sourceType,
     textSource,
     sources: includeInput ? stringValue(input.source) : "",

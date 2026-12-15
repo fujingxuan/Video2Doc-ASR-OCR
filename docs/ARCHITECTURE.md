@@ -4,12 +4,14 @@
 
 完整应用在既有真实媒体、ASR、OCR 与融合架构上增加忠实文档整理、Markdown、Obsidian 导出和 Windows 单入口发行，不改变以下不变量：
 
-- SQLite `tasks.status` 是队列事实源；最大并发数固定为 1。
+- SQLite `tasks.status` 是队列事实源。一个 Worker 最多同时运行两项任务，文档主处理通道同时只接纳一项，两个独立下载可各占一个名额。
 - API 请求只创建/查询/控制任务，不在请求线程执行耗时 Pipeline。
-- 每个任务保存不可变配置快照；重试只增加 attempt。
-- Worker 启动时把遗留 `PROCESSING` 转为 `INTERRUPTED`，不猜测完成状态。
+- 每个任务都有配置快照。允许编辑的排队任务保存新设置时会更新快照，重试沿用已有快照并增加 attempt。
+- Worker 启动时将遗留的 `PROCESSING` 任务标为 `INTERRUPTED`。已请求暂停的运行中下载恢复为 `PAUSED`。
 - SSE 发布数据库状态，断线时前端使用 REST 回退。
 - 大型媒体、日志和转写保存在工作区；SQLite 只保存索引和小型事实。
+
+本地字幕清洗通过独立进程运行。侧栏调用 `POST /api/v1/system/subtitle-cleaner`，仅允许本机界面发起带动作标记的请求。后端启动随包的 `SubtitleCleaner/SubtitleCleaner.exe` 或源码目录中的脚本，文件选择、校对和写出均在工具进程内完成。工具不创建队列任务或写入应用数据库。
 
 应用包含抽帧、视觉去重、真实 OCR Provider、OCR 稳定事件、ASR/OCR/帧统一时间线、Document IR、可选忠实轻度编辑、Markdown 和原子导出。自动总结、问答、RAG、向量数据库、Embedding、语义搜索和知识提炼永久不在范围内。
 
@@ -24,11 +26,12 @@ FastAPI API
 TaskService ── Repository ── SQLite
    │
    ▼
-SerialQueueWorker (1)
+SerialQueueWorker（最多两项活动任务）
    ▼
-Pipeline dispatcher
-   ├── SimulatedPipelineRunner（仅显式测试兼容模式）
-   └── RealPipelineRunner
+run_pipeline
+   ├── run_simulated_pipeline（模拟执行与旧快照兼容）
+   └── run_real_pipeline
+         ├── run_download（独立下载或提取，交付媒体、字幕、封面或弹幕）
          ├── MediaSourceResolver
          │     ├── LocalFileSource
          │     └── YtDlpSource
@@ -53,7 +56,7 @@ Pipeline dispatcher
          ├── FaithfulTextEditor ── 可选 OneAPI Chat Completions
          │      └── FaithfulnessValidator / 原文回退
          ├── ObsidianMarkdownRenderer
-         └── ObsidianExporter ── 原子 stage / commit / rollback
+         └── export_document_bundle ── Markdown / Word / 附件成套导出与回滚
 
 GatewayService ── gateway_configs / gateway_models
        └── ASR 与 OCR 各自拥有协议、健康检查、模型发现和密钥引用
@@ -103,7 +106,9 @@ Windows 子进程使用新进程组启动。取消/超时/关机时，`PlatformP
 
 ### yt-dlp
 
-第一步用 `--dump-single-json --no-playlist` 获取元数据；第二步用 `--newline` 下载。下载输出模板固定在工作区，`after_move` 标记返回最终文件路径。下载进度解析 `[download] xx%`，原始元数据、stdout 和 stderr 分别保存。
+第一步用 `--dump-single-json --no-playlist` 获取元数据，第二步用 `--newline` 下载。下载输出模板固定在工作区，`after_move` 标记返回最终文件路径。下载进度解析 `[download] xx%`，原始元数据、stdout 和 stderr 分别保存。
+
+指定画质时，`video_formats.py` 按短边选择不超过上限的轨道。只有一个已知尺寸时，用它作为短边上界，下载后再用 ffprobe 核对。传给 yt-dlp 的 `format_id` 过滤值始终加引号，避免纯数字编号被当成数值。独立下载 B 站番剧时，若成品比标注时长短逾 5 秒且差距超过全长的 5%，程序会提示可能为试看内容，移除工作区内该下载缓存，供登录后重新下载。
 
 采用外部可执行文件而不是 Python 内嵌包，是为了统一取消、超时、进程树、流式日志和部署检查；仓库不提交可执行文件。
 
@@ -204,13 +209,15 @@ Builder 先按时间构建带完整来源引用的原始块，并把这一版本
 
 最终文章块由应用确定性继承所有原始文本块的来源引用；模型无需回显成千上万个 block/source ID。验证器对完整原文与完整候选文章检查数字、专有词形、代码标记、公式符号和文本长度。响应为空、结构无法恢复或内容明显压缩时，整个编辑响应被拒绝，Document 使用连续原文文章；原文、候选文章、原始 block/source 映射、模型、提示词版本、diff、验证指标、原始响应引用和回退原因写入文本整理产物。
 
-## 11. Markdown 与 Obsidian 导出
+## 11. Markdown、Word 与 Obsidian 导出
+
+`paths.inbox` 保存任务选择的导出根目录。应用在写入成品时按 `storage/export_paths.py` 中的类型映射选择子目录，独立下载与随附文件共用映射。前端从设置接口读取默认根目录和映射，仅预览最终位置。整个文档包放入同一子目录，工作区的产物路径保持独立。
 
 Renderer 从 Document IR 生成 YAML frontmatter、媒体来源、模型/配置、连续完整正文、相对图片和可折叠追溯附录。正文不再插入逐 segment 的“讲者内容”标签或来源注释；原始分块、时间戳和 source_id 保留在 `document.original.json`、最终 Document 聚合来源以及 sidecar 中。URL 时间戳仅在追溯信息需要且来源平台支持时生成跳转；本地文件不伪造协议链接。
 
 任务详情使用经净化的 GFM 渲染器显示 Markdown。YAML frontmatter 不作为正文显示；相对图片只有在任务产物清单中存在时才会映射到受工作区边界保护的产物 API，外部链接保持普通浏览器链接，原始 HTML 在渲染前经过白名单净化。
 
-Exporter 先在 Inbox 内创建隐藏临时目录，复制并重命名图片，生成 Markdown、document/timeline/sources sidecar 和可选字幕/转写；全部成功后才把同一 bundle 提交到最终路径。取消或失败删除 stage，并在 overwrite 模式下恢复备份。冲突策略为 rename、fail 或 overwrite，默认 rename。最终 Markdown 不引用任务临时绝对路径。
+`export_document_bundle` 先在目标目录内创建隐藏临时目录，复制图片并生成 Markdown，再用同一正文和图片生成 Word。导出设置决定是否附带 document/timeline/sources 等追溯文件、字幕或转写。全部写好后再将一套成品提交到最终路径。取消或失败时清理临时目录，overwrite 模式下恢复备份。重名策略可选 rename、fail 或 overwrite，默认 rename。Markdown 使用相对图片路径，Word 内嵌相应图片。
 
 ## 12. Pipeline 阶段和进度
 

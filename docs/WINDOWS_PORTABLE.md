@@ -9,10 +9,14 @@
 ```text
 dist\Video2Doc-Portable\
   Video2Doc.exe
+  SubtitleCleaner\
+    SubtitleCleaner.exe
+    SubtitleCleaner.py
   _internal\
   PORTABLE_README.txt
 
 dist\Video2Doc-Portable.zip
+dist\SubtitleCleaner.zip
 ```
 
 这是 PyInstaller onedir 便携版。React production build、FastAPI 后端、Alembic 和迁移文件在同一发行目录中。必须保留整个解压目录，**不能单独复制或发布 `Video2Doc.exe`**。
@@ -66,7 +70,9 @@ Set-Location D:\Projects\Video2Doc
 .\scripts\build_portable.ps1
 ```
 
-如依赖已经安装，可使用 `-SkipInstall`。脚本会先构建前端，再用 PyInstaller 生成 onedir，写入便携版 README，最后生成 ZIP。
+如依赖已经安装，可使用 `-SkipInstall`。构建机的 Python 需包含 Tk。脚本先构建前端，再用 PyInstaller 生成主程序目录和独立的字幕清洗 EXE。构建时会运行字幕测试和实际文件导出检查，再生成完整便携包和独立的字幕工具包。为避免覆盖在用的程序，可用 `-DistRoot` 指定新目录。
+
+字幕清洗窗口从主程序侧栏打开，也可直接双击 `SubtitleCleaner\SubtitleCleaner.exe`。程序只读输入文件，每次输出到新目录。它可以独立于主程序运行，无需 FFmpeg、yt-dlp 或任何模型。
 
 自行构建时可显式选择捆绑 yt-dlp：
 

@@ -238,6 +238,13 @@ async def _healthy(base_url: str) -> bool:
         return response.status_code < 400
     except (httpx.HTTPError, ValueError):
         return False
+    except OSError as exc:
+        raise PipelineError(
+            "GATEWAY_RUNTIME_NETWORK_FAILED",
+            "本地模型服务的网络组件初始化失败，请重新安装完整便携包后重试",
+            technical_detail=f"{type(exc).__name__}: {exc}",
+            retryable=True,
+        ) from exc
 
 
 def _runtime_script(name: str) -> Path | None:

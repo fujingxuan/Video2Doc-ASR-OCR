@@ -74,15 +74,19 @@ class SerialQueueWorker:
                 task.error_message = "永久删除被中断，部分文件可能已删除；请检查回收站后重试"
             tasks = list(session.scalars(select(Task).where(Task.status == "PROCESSING")))
             for task in tasks:
+                pause_requested = task.error_code == "pause_requested"
                 task.status = "INTERRUPTED"
                 task.current_stage = "INTERRUPTED"
                 task.error_code = "backend_restart"
                 task.error_message = "Task was interrupted by a backend stop or restart; retry is available"
+                if task.cancel_requested and pause_requested:
+                    task.status = task.current_stage = "PAUSED"
+                    task.error_code, task.error_message = "download_paused", "下载已暂停"
                 task.cancel_requested = False
                 task.completed_at = datetime.now(timezone.utc)
                 for stage in task.stages:
                     if stage.status == "PROCESSING":
-                        stage.status = "INTERRUPTED"
+                        stage.status = task.status
                         stage.error_message = task.error_message
                         stage.finished_at = task.completed_at
             session.commit()
@@ -112,7 +116,7 @@ class SerialQueueWorker:
                     await job
                 active -= finished
                 self._wake_event.clear()
-                task_id = self._claim_next_task() if len(active) < 2 else None
+                task_id = self._claim_next_task() if len(active) < self.max_concurrency else None
                 if task_id is not None:
                     active.add(asyncio.create_task(self._execute(task_id)))
                     continue
@@ -158,7 +162,7 @@ class SerialQueueWorker:
     def _claim_next_task(self) -> int | None:
         with SessionLocal() as session:
             running = list(session.scalars(select(Task).where(Task.status == "PROCESSING")))
-            if any(task.processing_lane == "audio" for task in running):
+            if len(running) >= self.max_concurrency:
                 return None
             candidate = session.scalar(
                 select(Task).where(Task.status == "QUEUED", Task.deleted_at.is_(None))
@@ -172,13 +176,19 @@ class SerialQueueWorker:
                 and not candidate.review_submission_path
                 and snapshot.get("processing", {}).get("text_source", "ASR") == "ASR"
             )
-            if running and (not can_prepare or any(
-                not item.snapshot or item.snapshot.snapshot_json.get("pipeline") != "REAL"
-                for item in running
-            )):
+            downloading = snapshot.get("output_mode", "DOCUMENT") != "DOCUMENT"
+            occupied = {task.processing_lane for task in running}
+            if any(not item.snapshot or item.snapshot.snapshot_json.get("pipeline") != "REAL" for item in running):
                 return None
+            if downloading:
+                lane = next(f"download-{n}" for n in range(1, self.max_concurrency + 1)
+                            if f"download-{n}" not in occupied)
+            else:
+                document_running = any(not str(lane_name).startswith("download-") for lane_name in occupied)
+                if "audio" in occupied or document_running and not can_prepare or running and snapshot.get("pipeline") != "REAL":
+                    return None
+                lane = "audio" if can_prepare else "main"
             task_id = candidate.id
-            lane = "audio" if can_prepare else "main"
             if task_id is None:
                 return None
             try:

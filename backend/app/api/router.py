@@ -9,8 +9,14 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app import __version__
 from app.db.session import SessionLocal, get_db
+from app.models import AppSetting
+from app.providers.bilibili import BilibiliVideoSource
+from app.providers.web_preview import preview_web
 from app.schemas.api import (
+    BilibiliPreviewRead,
+    BilibiliPreviewRequest,
     Capability,
     CacheClearRequest,
     GatewayCreate,
@@ -42,7 +48,9 @@ from app.services.catalog import CatalogService
 from app.services.cache import TaskCacheService
 from app.services.gateways import GatewayService
 from app.services.settings import SettingsService
+from app.services.website_login import WebsiteLoginService
 from app.services.system import (
+    launch_subtitle_cleaner,
     media_tool_status,
     select_media_files,
     select_output_directory,
@@ -57,6 +65,23 @@ from app.workers.queue import queue_worker
 
 
 router = APIRouter()
+
+
+@router.post("/media/preview", tags=["media"])
+async def preview_media(payload: BilibiliPreviewRequest, request: Request,
+                        start: int = Query(default=1, ge=1, le=100000), collection: bool = False,
+                        session: Session = Depends(get_db)) -> dict:
+    return await preview_web(payload.source, start, session.get(AppSetting, 1), request.is_disconnected, collection=collection)
+
+
+@router.post("/media/bilibili/preview", response_model=BilibiliPreviewRead, tags=["media"])
+async def preview_bilibili(
+    payload: BilibiliPreviewRequest, session: Session = Depends(get_db),
+) -> dict:
+    settings = session.get(AppSetting, 1)
+    return await BilibiliVideoSource(
+        cookies_file=settings.ytdlp_cookies_file if settings else None,
+    ).preview(payload.source)
 
 
 @router.get("/gateways", response_model=list[GatewayRead], tags=["gateways"])
@@ -162,7 +187,7 @@ def health(session: Session = Depends(get_db)) -> HealthRead:
     return HealthRead(
         status="ok",
         service="video2doc-backend",
-        version="3.4.1",
+        version=__version__,
         database="ok",
         queue_worker="running" if queue_worker.running else "stopped",
     )
@@ -266,6 +291,25 @@ def select_media() -> dict[str, list[str]]:
 @router.post("/system/select-subtitle", response_model=dict, tags=["system"])
 def select_subtitle() -> dict[str, str | None]:
     return {"path": select_subtitle_file()}
+
+
+@router.post("/system/subtitle-cleaner", status_code=204, tags=["system"])
+def open_subtitle_cleaner(request: Request) -> Response:
+    """Launch only the bundled companion. The browser supplies no file or executable path."""
+    from app.core.config import get_settings
+    from app.core.errors import AppError
+
+    origin = request.headers.get("origin")
+    local = {"127.0.0.1", "::1", "localhost"}
+    if (
+        not request.client or request.client.host not in local
+        or request.url.hostname not in local
+        or request.headers.get("x-video2doc-action") != "open-subtitle-cleaner"
+        or origin not in {str(request.base_url).rstrip("/"), *get_settings().cors_origins}
+    ):
+        raise AppError("请从本机 Video2Doc 窗口打开字幕清洗。", status_code=403)
+    launch_subtitle_cleaner()
+    return Response(status_code=204)
 
 
 @router.post("/system/select-output-directory", response_model=dict, tags=["system"])
@@ -484,9 +528,29 @@ def cancel_task(task_id: int, session: Session = Depends(get_db)) -> TaskRead:
     return TaskService(session, queue_worker).cancel(task_id)
 
 
+@router.post("/tasks/{task_id}/pause", response_model=TaskRead, tags=["tasks"])
+def pause_download(task_id: int, session: Session = Depends(get_db)) -> TaskRead:
+    return TaskService(session, queue_worker).pause_download(task_id)
+
+
 @router.post("/tasks/{task_id}/retry", response_model=TaskRead, tags=["tasks"])
 def retry_task(task_id: int, session: Session = Depends(get_db)) -> TaskRead:
     return TaskService(session, queue_worker).retry(task_id)
+
+
+@router.get("/tasks/{task_id}/website-login", response_model=dict, tags=["tasks"])
+def website_login_status(task_id: int, session: Session = Depends(get_db)) -> dict:
+    return WebsiteLoginService(session).status(task_id)
+
+
+@router.post("/tasks/{task_id}/website-login", response_model=dict, tags=["tasks"])
+async def open_website_login(task_id: int, session: Session = Depends(get_db)) -> dict:
+    return await WebsiteLoginService(session).open(task_id)
+
+
+@router.post("/tasks/{task_id}/website-login/continue", response_model=dict, tags=["tasks"])
+async def continue_website_login(task_id: int, session: Session = Depends(get_db)) -> dict:
+    return await WebsiteLoginService(session).resume(task_id)
 
 
 @router.get("/queue", response_model=QueueStatus, tags=["queue"])

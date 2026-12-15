@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Callable
@@ -11,7 +12,9 @@ from urllib.parse import urlparse
 from app.core.config import get_settings
 from app.core.errors import PipelineError
 from app.providers.process import CancelCheck, ExternalProcessRunner
-from app.providers.ytdlp_options import authentication_options, translate_ytdlp_error
+from app.providers.video_formats import select_video_format
+from app.providers.ytdlp_options import authentication_options, platform_options, translate_ytdlp_error
+from app.providers.website_auth import AuthenticatedYtDlpRunner
 from app.storage.workspace import WorkspacePaths, write_json
 
 
@@ -131,10 +134,19 @@ class LocalFileSource:
 
 
 class YtDlpSource:
-    def __init__(self, executable: str, runner: ExternalProcessRunner | None = None, *, audio_only: bool = False) -> None:
+    def __init__(
+        self, executable: str, runner: ExternalProcessRunner | None = None, *,
+        audio_only: bool = False, cookies_file: str | None = None, auto_login: bool = False,
+        ffmpeg_executable: str | None = None, download_options: dict | None = None,
+    ) -> None:
         self.executable = executable
         self.runner = runner or ExternalProcessRunner()
         self.audio_only = audio_only
+        self.cookies_file = cookies_file
+        self.auto_login = auto_login
+        self.ffmpeg_executable = ffmpeg_executable
+        self.standalone = download_options is not None
+        self.download_options = download_options or {}
 
     async def acquire(
         self,
@@ -145,13 +157,20 @@ class YtDlpSource:
         progress: ProgressCallback,
     ) -> MediaAcquisitionResult:
         classify_input(source, "URL")
+        auth_options = authentication_options(
+            source, cookies_file=self.cookies_file, allow_invalid=self.auto_login,
+        )
+        auth_options.extend(platform_options(source, self.executable))
+        runner = AuthenticatedYtDlpRunner(
+            self.runner, source, enabled=self.auto_login, progress=progress,
+        )
         raw_metadata_path = paths.metadata / "ytdlp.json"
         try:
-            metadata_result = await self.runner.run(
+            metadata_result = await runner.run(
                 [
                     self.executable, "--encoding", "utf-8", "--dump-single-json",
-                    "--no-playlist", "--no-warnings", "--socket-timeout", "20",
-                    "--extractor-retries", "3", *authentication_options(source), source,
+                    "--no-playlist", "--playlist-end", "1", "--no-warnings", "--socket-timeout", "20",
+                    "--extractor-retries", "3", *auth_options, source,
                 ],
                 cwd=paths.root,
                 log_dir=paths.logs,
@@ -170,8 +189,17 @@ class YtDlpSource:
                 technical_detail=str(exc),
                 log_path=str(metadata_result.stdout_log),
             ) from exc
+        if metadata.get("_type") in {"playlist", "multi_video"}:
+            raise PipelineError("MEDIA_PLAYLIST", "此链接包含多个视频，请在新建任务中解析网页并选择条目。")
         write_json(raw_metadata_path, metadata)
-        output_template = str(paths.media / "source.%(ext)s")
+        media_directory = paths.media
+        if self.standalone:
+            # Keep partial streams for the same request, including across app restarts.
+            # An edited task or a different selected track gets its own destination.
+            identity = json.dumps([source, self.audio_only, self.download_options], sort_keys=True)
+            media_directory = paths.media / hashlib.sha256(identity.encode()).hexdigest()[:24]
+            media_directory.mkdir(exist_ok=True)
+        output_template = str(media_directory / "source.%(ext)s")
         downloaded_path: str | None = None
 
         def parse_line(line: str) -> None:
@@ -194,6 +222,10 @@ class YtDlpSource:
         if self.audio_only:
             # Preserve the best audio; avoid downloading video that ASR never consumes.
             format_selectors = ("bestaudio/best", "bestaudio[abr<=128]/best")
+        elif self.download_options:
+            selector = select_video_format(metadata, self.download_options)
+            if selector:
+                format_selectors = (selector, selector)
         final_error: PipelineError | None = None
         for attempt, format_selector in enumerate(format_selectors, start=1):
             downloaded_path = None
@@ -216,13 +248,17 @@ class YtDlpSource:
                 "after_move:VIDEO2DOC_FILE:%(filepath)s",
                 "--output",
                 output_template,
-                *authentication_options(source),
+                *auth_options,
             ]
+            if rate_limit := self.download_options.get("rate_limit_kib"):
+                command.extend(["--limit-rate", f"{rate_limit}K"])
             if format_selector:
                 command.extend(["--format", format_selector])
+            if self.ffmpeg_executable and ("/" in self.ffmpeg_executable or "\\" in self.ffmpeg_executable):
+                command.extend(["--ffmpeg-location", self.ffmpeg_executable])
             command.append(source)
             try:
-                await self.runner.run(
+                await runner.run(
                     command,
                     cwd=paths.root,
                     log_dir=paths.logs,
@@ -243,12 +279,13 @@ class YtDlpSource:
                 if attempt == 1 and _retryable_ytdlp_download_error(exc):
                     progress(
                         None,
-                        "首选 B 站媒体节点下载失败，正在刷新地址并改用备用音频格式",
+                        "媒体连接中断，正在刷新地址并重试下载",
                     )
                     continue
                 break
         if final_error is not None:
-            _cleanup_ytdlp_downloads(paths.media)
+            if not self.standalone or final_error.code not in {"PROCESS_CANCELLED", "backend_shutdown", "PROCESS_TIMEOUT"}:
+                _cleanup_ytdlp_downloads(media_directory)
             raise _translate_tool_error(
                 final_error, "YTDLP_UNAVAILABLE", "MEDIA_DOWNLOAD_FAILED", "yt-dlp"
             ) from final_error
@@ -257,16 +294,16 @@ class YtDlpSource:
             # Older tools may emit a locale-encoded path. Only recover an unambiguous
             # final output, never a partial download or an unmerged format stream.
             candidates = [
-                path for path in paths.media.glob("source.*")
+                path for path in media_directory.glob("source.*")
                 if path.is_file() and len(path.suffixes) == 1
                 and path.suffix not in {".part", ".ytdl", ".tmp"}
                 and path.stat().st_size > 0
             ]
             local_path = candidates[0] if len(candidates) == 1 else None
         if local_path is None or not local_path.is_file() or local_path.stat().st_size == 0:
-            _cleanup_ytdlp_downloads(paths.media)
+            _cleanup_ytdlp_downloads(media_directory)
             raise PipelineError("MEDIA_DOWNLOAD_FAILED", "yt-dlp 未生成有效的媒体文件")
-        _cleanup_ytdlp_downloads(paths.media, keep={local_path.resolve()})
+        _cleanup_ytdlp_downloads(media_directory, keep={local_path.resolve()})
         progress(1.0, "媒体下载完成")
         return MediaAcquisitionResult(
             source_type="URL",
@@ -386,9 +423,17 @@ def _cleanup_ytdlp_downloads(media_dir: Path, *, keep: set[Path] | None = None) 
 
 
 class MediaSourceResolver:
-    def __init__(self, ytdlp_executable: str, runner: ExternalProcessRunner | None = None, *, audio_only: bool = False) -> None:
+    def __init__(
+        self, ytdlp_executable: str, runner: ExternalProcessRunner | None = None, *,
+        audio_only: bool = False, cookies_file: str | None = None, auto_login: bool = False,
+        ffmpeg_executable: str | None = None, download_options: dict | None = None,
+    ) -> None:
         self.local = LocalFileSource()
-        self.remote = YtDlpSource(ytdlp_executable, runner, audio_only=audio_only)
+        self.remote = YtDlpSource(
+            ytdlp_executable, runner, audio_only=audio_only, cookies_file=cookies_file,
+            auto_login=auto_login,
+            ffmpeg_executable=ffmpeg_executable, download_options=download_options,
+        )
 
     async def acquire(
         self,

@@ -17,9 +17,18 @@ export function TaskDetailPage({ taskId }: { taskId: number }) {
   const [task, setTask] = useState<TaskDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const [websiteLogin, setWebsiteLogin] = useState<{ site: string; state: string; message: string } | null>(null);
+  const [loginBusy, setLoginBusy] = useState(false);
   const load = async () => {
     try {
-      setTask(await api.task(taskId));
+      const next = await api.task(taskId);
+      setTask(next);
+      if (next.source_type === "URL" && (["MEDIA_ACQUIRE", "DOWNLOAD_ACQUIRE"].includes(next.current_stage)
+          || next.error_code?.startsWith("MEDIA_LOGIN") || next.error_code?.startsWith("MEDIA_COOKIES"))) {
+        setWebsiteLogin(await api.websiteLogin(taskId).catch(() => null));
+      } else {
+        setWebsiteLogin(null);
+      }
       setError(null);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "加载失败");
@@ -52,12 +61,13 @@ export function TaskDetailPage({ taskId }: { taskId: number }) {
     && item.markdown_path === task.export_path && item.word_path)?.word_path;
 
   const operate = async (
-    action: "cancel" | "retry" | "workspace" | "export_directory" | "markdown" | "word",
+    action: "pause" | "cancel" | "retry" | "workspace" | "export_directory" | "markdown" | "word",
   ) => {
     if (!task) return;
     setActionMessage(null);
     try {
-      if (action === "cancel") await api.cancelTask(task.id);
+      if (action === "pause") await api.pauseDownload(task.id);
+      else if (action === "cancel") await api.cancelTask(task.id);
       else if (action === "retry") await api.retryTask(task.id);
       else await api.openTaskTarget(task.id, action);
       setActionMessage(action === "retry" ? "任务已重新加入队列。" : "操作已完成。");
@@ -78,6 +88,22 @@ export function TaskDetailPage({ taskId }: { taskId: number }) {
     setActionMessage("错误信息已复制。");
   };
 
+  const handleWebsiteLogin = async (resume: boolean) => {
+    if (!task) return;
+    setLoginBusy(true);
+    try {
+      const result = resume
+        ? await api.continueWebsiteLogin(task.id)
+        : await api.openWebsiteLogin(task.id);
+      setActionMessage(result.message);
+      await load();
+    } catch (reason) {
+      setActionMessage(reason instanceof Error ? reason.message : "网站登录操作失败");
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
   return <StateView loading={!task && !error} error={error}>{task && <>
     <header className="page-header">
       <div>
@@ -96,7 +122,11 @@ export function TaskDetailPage({ taskId }: { taskId: number }) {
         {task.document_path && !["QUEUED", "PROCESSING"].includes(task.status) && (
           <button onClick={() => { window.location.hash = `/tasks/${task.id}/review`; }}>审阅整理差异</button>
         )}
-        {["QUEUED", "PROCESSING", "WAITING_REVIEW"].includes(task.status) && (
+        {task.snapshot.snapshot_json.output_mode && task.snapshot.snapshot_json.output_mode !== "DOCUMENT" &&
+            (task.status === "QUEUED" || task.status === "PROCESSING" && ["QUEUED","PREPARING","INPUT_VALIDATE","DOWNLOAD_ACQUIRE"].includes(task.current_stage)) ?
+              <button disabled={task.cancel_requested} onClick={() => void operate("pause")}>{task.cancel_requested ? "正在停止…" : "暂停下载"}</button> : null}
+          {task.status === "PAUSED" && <button className="primary" onClick={() => void operate("retry")}>继续下载</button>}
+          {["QUEUED", "PROCESSING", "WAITING_REVIEW", "PAUSED"].includes(task.status) && (
           <button onClick={() => void operate("cancel")}>取消任务</button>
         )}
         {["FAILED", "INTERRUPTED"].includes(task.status) && (
@@ -108,13 +138,43 @@ export function TaskDetailPage({ taskId }: { taskId: number }) {
         )}
         {task.export_path && <>
           <button onClick={() => void operate("export_directory")}>打开导出目录</button>
-          <button onClick={() => void operate("markdown")}>打开最终 Markdown</button>
+          {task.markdown_path && <button onClick={() => void operate("markdown")}>打开最终 Markdown</button>}
           {wordPath && <button onClick={() => void operate("word")}>打开最终 Word</button>}
         </>}
         {task.error_message && <button onClick={() => void copyError()}>复制错误信息</button>}
       </div>
       {actionMessage && <span>{actionMessage}</span>}
     </section>
+
+    {task.download_result && task.status === "COMPLETED" && <section className="panel">
+      <h2>下载成品</h2>
+      <p className="break">{task.download_result.filename} · {(task.download_result.size_bytes / 1024 ** 2).toFixed(2)} MB</p>
+      {task.download_result.width && task.download_result.height && <p>实际画质　{task.download_result.width} × {task.download_result.height}
+        {task.download_result.fps ? ` · ${Number(task.download_result.fps.toFixed(2))} fps` : ""}
+        {task.download_result.codec ? ` · ${task.download_result.codec}` : ""}</p>}
+      {task.download_result.language && <p>
+        字幕语言：{task.download_result.language} · {task.download_result.source_kind === "automatic" ? "自动字幕" : "人工字幕"}
+        {task.download_result.cue_count != null && ` · ${task.download_result.cue_count} 条`}
+      </p>}
+      <a className="button-link" href={api.artifactUrl(task.id, task.download_result.artifact_path)} download>下载文件</a>
+      <p className="break">保存位置　{task.download_result.export_path}</p>
+      {task.download_result.attachments?.map(file => <p className="break" key={file.artifact_path}>
+        <a href={api.artifactUrl(task.id, file.artifact_path)} download>{file.filename}</a>
+        <br /><small>{file.export_path}</small></p>)}
+      {task.download_result.warnings?.map(message => <p role="status" key={message}>{message}</p>)}
+    </section>}
+
+    {task.source_type === "URL" && (websiteLogin?.state === "waiting"
+        || task.error_code?.startsWith("MEDIA_LOGIN") || task.error_code?.startsWith("MEDIA_COOKIES")) && <section className="panel">
+      <h2>网站登录{websiteLogin?.site ? ` · ${websiteLogin.site}` : ""}</h2>
+      <p>{websiteLogin?.message ?? "请在专用窗口完成网站登录或验证，然后继续原任务。"}</p>
+      <p>请在弹出的浏览器中完成登录、扫码或验证，再点击“已完成登录，继续任务”。账户登录使用常规浏览器窗口，应用会自动接回原任务。</p>
+      <div className="actions">
+        <button disabled={loginBusy} onClick={() => void handleWebsiteLogin(false)}>打开登录窗口</button>
+        <button className="primary" disabled={loginBusy} onClick={() => void handleWebsiteLogin(true)}>已完成登录，继续任务</button>
+        <a href="#/settings">登录设置</a>
+      </div>
+    </section>}
 
     {task.status === "WAITING_REVIEW" && <div id="manual-review">
       {task.transcript_preview?.quality_warnings?.map(warning => <p className="state-card" role="alert" key={warning}>{warning}</p>)}
@@ -130,7 +190,7 @@ export function TaskDetailPage({ taskId }: { taskId: number }) {
           <div><dt>总进度</dt><dd>{task.progress}%</dd></div>
           <div><dt>开始时间</dt><dd>{formatDate(task.started_at)}</dd></div>
           <div><dt>工作区</dt><dd className="break">{task.workspace_path ?? "—"}</dd></div>
-          <div><dt>最终笔记</dt><dd className="break">{task.export_path ?? "—"}</dd></div>
+          <div><dt>成品位置</dt><dd className="break">{task.export_path ?? "—"}</dd></div>
           {wordPath && <div><dt>Word 文档</dt><dd className="break">{wordPath}</dd></div>}
         </dl>
         {task.error_message && <div className="state-card error">

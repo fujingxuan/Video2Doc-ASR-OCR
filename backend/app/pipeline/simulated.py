@@ -10,6 +10,7 @@ from app.db.session import SessionLocal
 from app.models import Task, TaskStageRun
 from app.models.entities import utcnow
 from app.pipeline.model_usage import stage_model_usage
+from app.storage.export_paths import export_directory
 from app.storage.workspace import (
     append_task_log,
     write_simulated_markdown,
@@ -158,7 +159,7 @@ def _complete_task(task_id: int) -> None:
         title = task.title
         source = task.source
         source_type = task.source_type
-        inbox_root = Path(snapshot["paths"]["inbox"])
+        inbox_root = export_directory(Path(snapshot["paths"]["inbox"]), "DOCUMENT")
         completed_at = utcnow()
         result = session.execute(
             update(Task)

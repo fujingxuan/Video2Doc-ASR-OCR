@@ -26,6 +26,8 @@ class SubtitleRunner:
     async def run(self, args, **kwargs):
         normalized = tuple(str(item) for item in args)
         self.calls.append(normalized)
+        if "--dump-single-json" in normalized:
+            return SimpleNamespace(stdout_lines=('{"subtitles":{},"automatic_captions":{}}',))
         if self.create_subtitle:
             output = Path(normalized[normalized.index("--output") + 1])
             subtitle = Path(str(output).replace("%(ext)s", "zh-CN.vtt"))
@@ -116,7 +118,97 @@ async def test_ytdlp_subtitle_source_reports_missing_captions(tmp_path: Path) ->
         )
 
     assert captured.value.code == "SUBTITLE_NOT_FOUND"
-    assert "人工字幕和自动字幕" in captured.value.user_message
+    assert "所选语言" in captured.value.user_message
+    probe, = runner.calls
+    assert {"--simulate", "--write-subs", "--write-auto-subs"} <= set(probe)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mid", "requires_login", "expected"), [
+    (0, True, "MEDIA_LOGIN_REQUIRED"),
+    (0, False, "SUBTITLE_NOT_FOUND"),
+    (123, True, "SUBTITLE_NOT_FOUND"),
+])
+async def test_bilibili_empty_tracks_respect_player_login_state(tmp_path, monkeypatch, mid, requires_login, expected):
+    from functools import partial
+    from app.providers import subtitles
+
+    def respond(request):
+        if request.url.path == "/x/web-interface/view":
+            data = {"pages": [{"page": 1, "cid": 43670897745}]}
+        else:
+            data = {"login_mid": mid, "need_login_subtitle": requires_login,
+                    "subtitle": {"subtitles": []}}
+        return httpx.Response(200, json={"code": 0, "data": data})
+
+    monkeypatch.setattr(subtitles, "BilibiliSubtitleSource",
+                        partial(BilibiliSubtitleSource, transport=httpx.MockTransport(respond)))
+    paths = WorkspacePaths.from_root(tmp_path)
+    paths.create()
+    runner = SubtitleRunner(create_subtitle=False)
+    with pytest.raises(PipelineError) as caught:
+        await YtDlpSubtitleSource("yt-dlp", runner).acquire(
+            "https://www.bilibili.com/video/BV1CKs36NE24?t=686.0", paths,
+            cancel_check=lambda: False, progress=lambda *_: None,
+        )
+    assert caught.value.code == expected
+    if expected == "MEDIA_LOGIN_REQUIRED":
+        assert caught.value.retryable and not runner.calls
+
+
+@pytest.mark.asyncio
+async def test_bilibili_subtitle_download_resumes_original_page_after_login(tmp_path, monkeypatch):
+    from functools import partial
+    from app.pipeline.downloads import run_download
+    from app.providers import subtitles, website_auth
+
+    source = "https://www.bilibili.com/video/BV1CKs36NE24?t=686.0"
+    manager = website_auth.WebsiteLoginManager(tmp_path / "sessions")
+    monkeypatch.setattr(subtitles, "website_login_manager", manager)
+    monkeypatch.setattr(website_auth, "website_login_manager", manager)
+    opened = []
+    player_requests = []
+    async def open_login(url):
+        opened.append(url)
+        return website_auth.LoginBrowser(url, "")
+    async def capture(url):
+        return website_auth.CookieBundle(({"name": "SESSDATA", "value": "fixture",
+            "domain": ".bilibili.com", "path": "/", "secure": True},))
+    monkeypatch.setattr(manager, "open", open_login)
+    monkeypatch.setattr(manager, "capture", capture)
+
+    def respond(request):
+        if request.url.path == "/x/web-interface/view":
+            data = {"bvid": "BV1CKs36NE24", "title": "字幕验证",
+                    "pages": [{"page": 1, "cid": 43670897745, "duration": 747}]}
+        elif request.url.host == "api.bilibili.com":
+            logged_in = "SESSDATA=fixture" in request.headers.get("cookie", "")
+            player_requests.append((request.url.params["cid"], logged_in))
+            tracks = [{"lan": "ai-zh", "subtitle_url": "//aisubtitle.hdslb.com/zh"}] if logged_in else []
+            data = {"login_mid": 123 if logged_in else 0, "need_login_subtitle": True,
+                    "subtitle": {"subtitles": tracks}}
+        else:
+            assert request.url.host == "aisubtitle.hdslb.com" and "cookie" not in request.headers
+            return httpx.Response(200, json={"body": [
+                {"from": 0.0, "to": 1.5, "content": "第一句"},
+                {"from": 685.95, "to": 687.0, "content": "时间戳处的字幕"}]})
+        return httpx.Response(200, json={"code": 0, "data": data})
+
+    monkeypatch.setattr(subtitles, "BilibiliSubtitleSource",
+                        partial(BilibiliSubtitleSource, transport=httpx.MockTransport(respond)))
+    paths = WorkspacePaths.from_root(tmp_path / "task")
+    paths.create()
+    # Older failed tasks already have anonymous video metadata in their workspace.
+    write_json(paths.metadata / "ytdlp.json", {"subtitles": {}, "automatic_captions": {}})
+    tracker = SimpleNamespace(start=lambda *a, **kw: None, complete=lambda **kw: None, progress=lambda *_: None)
+    result = await run_download(task_id=13, source=source, source_type="URL", paths=paths,
+        snapshot={"output_mode": "SUBTITLE", "tools": {"ytdlp": "missing-test-executable"},
+                  "paths": {"inbox": str(paths.output)}}, tracker=tracker,
+        cancelled=lambda: False, auto_login=True, cookies_file=None)
+    assert player_requests == [("43670897745", False), ("43670897745", True)]
+    assert len(opened) == 1 and manager.cached(source)
+    assert (result["provider"], result["source_kind"], result["cue_count"]) == ("bilibili-player-api", "automatic", 2)
+    assert [s.start_time for s in import_subtitle(Path(result["export_path"])).segments] == [0.0, 685.95]
 
 
 @pytest.mark.asyncio
@@ -140,7 +232,7 @@ async def test_bilibili_player_api_fallback_downloads_public_caption(tmp_path: P
                             "subtitles": [
                                 {
                                     "lan": "zh-CN",
-                                    "subtitle_url": "//aisubtitle.example/subtitle.json",
+                                    "subtitle_url": "//aisubtitle.hdslb.com/subtitle.json",
                                     "ai_type": 1,
                                 }
                             ]
@@ -148,7 +240,7 @@ async def test_bilibili_player_api_fallback_downloads_public_caption(tmp_path: P
                     },
                 },
             )
-        if request.url.host == "aisubtitle.example":
+        if request.url.host == "aisubtitle.hdslb.com":
             return httpx.Response(
                 200,
                 json={
@@ -272,8 +364,8 @@ async def test_bilibili_continues_after_endpoint_and_track_failure(tmp_path):
             return httpx.Response(503)
         if request.url.path == "/x/player/v2":
             return httpx.Response(200, json={"code": 0, "data": {"subtitle": {"subtitles": [
-                {"lan": "zh-CN", "subtitle_url": "https://captions.example/missing"},
-                {"lan": "ai-zh", "ai_type": 1, "subtitle_url": "https://captions.example/automatic"},
+                {"lan": "zh-CN", "subtitle_url": "https://aisubtitle.hdslb.com/missing"},
+                {"lan": "ai-zh", "ai_type": 1, "subtitle_url": "https://aisubtitle.hdslb.com/automatic"},
             ]}}})
         if request.url.path == "/missing":
             return httpx.Response(404)

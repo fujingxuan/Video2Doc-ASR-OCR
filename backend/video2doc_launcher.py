@@ -14,7 +14,10 @@ import urllib.request
 import webbrowser
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
+
+if TYPE_CHECKING:
+    import uvicorn
 
 
 DEFAULT_PORT = 8765
@@ -153,6 +156,24 @@ def main() -> int:
     health_url = f"http://127.0.0.1:{args.port}/api/v1/health"
     app_url = f"http://127.0.0.1:{args.port}/"
     if args.check_only:
+        try:
+            import httpx
+
+            # Creating real transports loads the packaged CA resources without
+            # making a request. A migration-only check cannot catch this class
+            # of packaged runtime failure.
+            with httpx.Client(trust_env=False):
+                pass
+        except Exception as exc:
+            import traceback
+
+            traceback.print_exc()
+            return _fatal(
+                f"网络运行组件检查失败：{type(exc).__name__}: {exc}\n"
+                f"{getattr(exc, 'technical_detail', '') or ''}",
+                logs / "launcher-error.log",
+                show_dialog=False,
+            )
         print(
             json.dumps(
                 {
@@ -161,6 +182,7 @@ def main() -> int:
                     "frontend": str(frontend),
                     "migrations": str(migrations),
                     "port": args.port,
+                    "network_client": "ok",
                 },
                 ensure_ascii=False,
             )
@@ -200,13 +222,14 @@ def main() -> int:
         if standalone:
             server_thread = threading.Thread(target=server.run, daemon=True)
             server_thread.start()
-            if not _wait_until_ready(health_url, server_thread):
+            if not _wait_until_ready(server, server_thread):
                 server.should_exit = True
                 server_thread.join(timeout=5)
                 return _fatal(
                     "应用后端未能在 30 秒内启动。",
                     logs / "launcher-error.log",
                 )
+            print("应用后端已就绪，正在打开 Video2Doc 窗口。")
             previous_windows = set(_find_application_windows())
             window = _open_standalone_window(app_url, app_root)
             if window is None:
@@ -226,6 +249,7 @@ def main() -> int:
                     "Video2Doc 独立窗口未能在 10 秒内创建。",
                     logs / "launcher-error.log",
                 )
+            print("Video2Doc 独立窗口已创建。")
             while (
                 _standalone_window_running(window, app_window_handle)
                 and server_thread.is_alive()
@@ -341,10 +365,13 @@ def _find_fallback_port(
 
 def _is_video2doc(url: str) -> bool:
     try:
-        with urllib.request.urlopen(url, timeout=2) as response:
+        # This is always a loopback URL. System/environment proxies must not
+        # intercept discovery of an already running local application.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=2) as response:
             payload = json.loads(response.read().decode("utf-8"))
-        return payload.get("service") == "video2doc-backend"
-    except (OSError, urllib.error.URLError, json.JSONDecodeError):
+        return isinstance(payload, dict) and payload.get("service") == "video2doc-backend"
+    except (OSError, urllib.error.URLError, UnicodeError, json.JSONDecodeError):
         return False
 
 
@@ -356,13 +383,23 @@ def _open_when_ready(health_url: str, app_url: str) -> None:
         time.sleep(0.25)
 
 
-def _wait_until_ready(health_url: str, server_thread: threading.Thread) -> bool:
-    for _attempt in range(120):
-        if _is_video2doc(health_url):
+def _wait_until_ready(
+    server: uvicorn.Server,
+    server_thread: threading.Thread,
+    timeout_seconds: float = 30.0,
+) -> bool:
+    # The embedded server sets started only after application startup and
+    # successful socket binding. An HTTP self-probe can fail independently
+    # (for example because of a proxy), closing an otherwise ready backend
+    # before its window ever opens.
+    deadline = time.monotonic() + timeout_seconds
+    while server_thread.is_alive():
+        if server.started:
             return True
-        if not server_thread.is_alive():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return False
-        time.sleep(0.25)
+        time.sleep(min(0.05, remaining))
     return False
 
 
@@ -519,7 +556,7 @@ def _is_window_open(window_handle: int) -> bool:
     return bool(user32.IsWindow(window_handle))
 
 
-def _fatal(message: str, log_path: Path | None = None) -> int:
+def _fatal(message: str, log_path: Path | None = None, *, show_dialog: bool = True) -> int:
     print(message, file=sys.stderr)
     if log_path is not None:
         try:
@@ -527,7 +564,7 @@ def _fatal(message: str, log_path: Path | None = None) -> int:
             log_path.write_text(message + "\n", encoding="utf-8")
         except OSError:
             pass
-    if os.name == "nt":
+    if os.name == "nt" and show_dialog:
         try:
             import ctypes
 
