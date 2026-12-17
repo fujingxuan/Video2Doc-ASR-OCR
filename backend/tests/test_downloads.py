@@ -84,6 +84,7 @@ async def test_subtitle_download_finishes_without_media_or_models(tmp_path, monk
         assert {stage.stage for stage in task.stages} == {"INPUT_VALIDATE", "DOWNLOAD_ACQUIRE", "DOWNLOAD_CONVERT", "DOWNLOAD_EXPORT", "FINALIZE"}
         result = TaskService(session).get(task_id).download_result
         assert result["language"] == "ja" and result["cue_count"] == 1
+        assert result["attachments"] == [] and not list((tmp_path / "finished").rglob("*.txt"))
         output = Path(task.output_path)
         assert output.suffix == "." + extension
         assert Path(task.export_path).parent == tmp_path / "finished" / "字幕"
@@ -92,6 +93,82 @@ async def test_subtitle_download_finishes_without_media_or_models(tmp_path, monk
         assert ("WEBVTT" in output.read_text(encoding="utf-8")) == (extension == "vtt")
         clear_workspace_cache(workspace)
         assert output.is_file()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extension", ["srt", "vtt"])
+async def test_optional_text_export_preserves_timing_and_protected_content(tmp_path, monkeypatch, extension):
+    original = tmp_path / "source.srt"
+    contents = (
+        "1\n00:00:00,000 --> 00:00:01,000\n今天我们一起\n\n"
+        "2\n00:00:01,000 --> 00:00:02,000\n学习。\n\n"
+        "3\n00:00:02,000 --> 00:00:03,000\n这一句重复。\n\n"
+        "4\n00:00:03,000 --> 00:00:04,000\n这一句重复。\n\n"
+        "5\n00:00:04,000 --> 00:00:05,000\nVideo2Doc 3.5.1，12.5%，a < b > c，x<y>z，E=mc²。\n"
+    )
+    original.write_bytes(contents.encode("utf-8"))
+
+    async def acquire(self, source, paths, **kwargs):
+        write_json(paths.metadata / "ytdlp.json", {"title": "清洗试验"})
+        return SubtitleAcquisition(str(original), "zh", "manual", "srt", "sample",
+                                   original.stat().st_size, str(paths.metadata / "subtitle_acquisition.json"))
+
+    monkeypatch.setattr(YtDlpSubtitleSource, "acquire", acquire)
+    task_id, workspace = new_task(tmp_path, "SUBTITLE", options={
+        "subtitle_format": extension, "clean_subtitles": True,
+    })
+    folder = tmp_path / "finished" / "字幕"
+    folder.mkdir(parents=True)
+    existing = folder / f"清洗试验-{task_id}.清洗.txt"
+    existing.write_bytes(b"mine")
+    await run_real_pipeline(task_id)
+    with SessionLocal() as session:
+        service = TaskService(session)
+        task = service.get(task_id)
+        assert task.status == "COMPLETED", task.error_message
+        assert task.snapshot.snapshot_json["download_options"]["clean_subtitles"] is True
+        result = task.download_result
+        assert not result["warnings"]
+        timed = Path(result["export_path"])
+        raw = timed.read_text(encoding="utf-8")
+        assert timed.suffix == "." + extension and raw.count("-->") == 5
+        assert raw.count("这一句重复。") == 2
+        assert original.read_bytes() == contents.encode("utf-8")
+        cleaned, = result["attachments"]
+        text = Path(cleaned["export_path"])
+        assert cleaned["cleaned"] and text.parent == folder and text.name.endswith(".清洗 (2).txt")
+        assert (workspace / cleaned["artifact_path"]).read_bytes() == text.read_bytes()
+        assert text.read_text(encoding="utf-8").strip() == (
+            "今天我们一起学习。\n\n这一句重复。\n\nVideo2Doc 3.5.1，12.5%，a < b > c，x<y>z，E=mc²。"
+        )
+        assert existing.read_bytes() == b"mine"
+        service.delete(task_id)
+        assert timed.is_file() and text.is_file()
+        service.purge(task_id)
+        assert not timed.exists() and not text.exists()
+        assert original.read_bytes() == contents.encode("utf-8")
+        assert existing.read_bytes() == b"mine"
+
+
+@pytest.mark.asyncio
+async def test_failed_optional_cleanup_keeps_playable_download(tmp_path, monkeypatch):
+    async def acquire(self, source, paths, **kwargs):
+        path = paths.source / "source.srt"
+        path.write_text("1\n00:00:00,500 --> 00:00:02,000\n正文\n", encoding="utf-8")
+        return SubtitleAcquisition(str(path), "zh", "manual", "srt", "sample", path.stat().st_size, "")
+
+    async def fail(*args):
+        raise ValueError("未通过校验")
+
+    monkeypatch.setattr(YtDlpSubtitleSource, "acquire", acquire)
+    monkeypatch.setattr("app.pipeline.downloads.clean_subtitle", fail)
+    task_id, _ = new_task(tmp_path, "SUBTITLE", options={"clean_subtitles": True})
+    await run_real_pipeline(task_id)
+    with SessionLocal() as session:
+        task = TaskService(session).get(task_id)
+        assert task.status == "COMPLETED" and Path(task.export_path).is_file()
+        assert task.download_result["attachments"] == []
+        assert "清洗失败" in task.download_result["warnings"][0]
 
 
 @pytest.mark.asyncio

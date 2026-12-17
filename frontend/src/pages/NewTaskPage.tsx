@@ -21,6 +21,16 @@ interface Props {
   editTaskId?: number;
 }
 
+function SubtitleCleanup({ checked, onChange }: { checked: boolean; onChange: (value: boolean) => void }) {
+  return <div className="subtitle-cleanup">
+    <label className="check">
+      <input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} />
+      导出时清洗字幕，另存 TXT
+    </label>
+    <small>保留带时间轴的字幕。清洗稿会去掉时间戳、合并断句，并处理相邻重复内容。</small>
+  </div>;
+}
+
 export function NewTaskPage({
   profiles,
   gatewayModels,
@@ -33,6 +43,8 @@ export function NewTaskPage({
   const [outputMode, setOutputMode] = useState<OutputMode>("DOCUMENT");
   const [audioFormat, setAudioFormat] = useState<TaskFormDefaults["audioFormat"]>("mp3");
   const [subtitleFormat, setSubtitleFormat] = useState<TaskFormDefaults["subtitleFormat"]>("srt");
+  const [copySubtitles, setCopySubtitles] = useState(false);
+  const [cleanSubtitles, setCleanSubtitles] = useState(false);
   const [subtitleLanguage, setSubtitleLanguage] = useState<TaskFormDefaults["subtitleLanguage"]>("auto");
   const [subtitlePolicy, setSubtitlePolicy] = useState<TaskFormDefaults["subtitlePolicy"]>("prefer_manual");
   const [videoQuality, setVideoQuality] = useState<number | null>(null);
@@ -45,6 +57,8 @@ export function NewTaskPage({
   const [readingWeb, setReadingWeb] = useState(false);
   const urlOnly = ["VIDEO", "SUBTITLE", "COVER", "DANMAKU"].includes(outputMode);
   const isDocument = outputMode === "DOCUMENT";
+  const downloadsSubtitles = outputMode === "SUBTITLE" || (outputMode === "VIDEO" && companionLanguages.length > 0);
+  const exportsSubtitles = downloadsSubtitles || (isDocument && copySubtitles);
   const [sources, setSources] = useState("");
   const [bilibiliSelection, setBilibiliSelection] = useState<BilibiliSelection | null>(null);
   const [parsingVideo, setParsingVideo] = useState(false);
@@ -117,6 +131,8 @@ export function NewTaskPage({
         setCompanionLanguages(defaults.companionLanguages);
         setAudioFormat(defaults.audioFormat);
         setSubtitleFormat(defaults.subtitleFormat);
+        setCopySubtitles(defaults.copySubtitles);
+        setCleanSubtitles(defaults.cleanSubtitles);
         setSubtitleLanguage(defaults.subtitleLanguage);
         setSubtitlePolicy(defaults.subtitlePolicy);
         setSources(defaults.sources);
@@ -298,6 +314,7 @@ export function NewTaskPage({
           video_format_source: selectedTrack?.source ?? null, rate_limit_kib: rateLimit,
           include_cover: includeCover, include_danmaku: includeDanmaku, danmaku_format: danmakuFormat,
           subtitle_languages: companionLanguages, audio_format: audioFormat, subtitle_format: subtitleFormat,
+          clean_subtitles: exportsSubtitles && cleanSubtitles,
           subtitle_language: subtitleLanguage, subtitle_policy: subtitlePolicy },
         profile_id: isDocument && profileId ? Number(profileId) : null,
         asr_gateway_model_id: isDocument && asrGatewayModelId
@@ -309,6 +326,7 @@ export function NewTaskPage({
         text_model_id: isDocument && textModelId ? Number(textModelId) : null,
         export_directory: exportDirectory === exportLayout?.default_export_root ? null : exportDirectory || null,
         config_overrides: {
+          ...(isDocument && { export_copy_subtitles: copySubtitles }),
           ocr_enabled: isDocument && ocrEnabled,
           embedded_subtitle_ocr_fallback: isDocument && textSource === "SUBTITLE" && embeddedCaptionFallback,
           embedded_subtitle_interval_seconds: 1,
@@ -483,8 +501,8 @@ export function NewTaskPage({
         </select>
         <small>WAV 保留原采样率和声道，文件较大。MP3 和 M4A 的采样率与声道数受编码器限制。</small>
       </label>}
-      {(outputMode === "SUBTITLE" || outputMode === "VIDEO" && companionLanguages.length > 0 || isDocument && textSource === "SUBTITLE") && <fieldset>
-        <legend>平台字幕偏好</legend>
+      {(downloadsSubtitles || (isDocument && textSource === "SUBTITLE")) && <fieldset>
+        <legend>{isDocument ? "平台字幕偏好" : "导出字幕"}</legend>
         <div className="form-grid">
           {outputMode !== "VIDEO" && <label>字幕语言<select value={subtitleLanguage} onChange={event => setSubtitleLanguage(event.target.value as typeof subtitleLanguage)}>
             <option value="auto">中文优先，其次英文</option><option value="zh">仅中文</option><option value="en">仅英文</option><option value="ja">仅日文</option>
@@ -496,7 +514,8 @@ export function NewTaskPage({
             <option value="srt">SRT</option><option value="vtt">WebVTT</option>
           </select></label>}
         </div>
-        {outputMode === "SUBTITLE" && <small>只抓取平台提供的字幕。没有匹配字幕时会提示失败；部分字幕需要在设置中登录网站。</small>}
+        {downloadsSubtitles && <SubtitleCleanup checked={cleanSubtitles} onChange={setCleanSubtitles} />}
+        {outputMode === "SUBTITLE" && <small>仅获取平台提供的字幕。部分字幕需先登录网站。</small>}
       </fieldset>}
       {isDocument && <>
       <fieldset>
@@ -689,6 +708,15 @@ export function NewTaskPage({
           {textModels.map(item => <option key={item.id} value={item.id}>{item.display_name || item.name}</option>)}
         </select>
       </label>}
+      <fieldset>
+        <legend>导出字幕</legend>
+        <label className="check">
+          <input type="checkbox" checked={copySubtitles} onChange={event => setCopySubtitles(event.target.checked)} />
+          随文档导出 SRT 字幕
+        </label>
+        {copySubtitles && <SubtitleCleanup checked={cleanSubtitles} onChange={setCleanSubtitles} />}
+        <small>有时间轴时，字幕保存在文档的配套数据目录中。</small>
+      </fieldset>
       </>}
 
       </section></div>

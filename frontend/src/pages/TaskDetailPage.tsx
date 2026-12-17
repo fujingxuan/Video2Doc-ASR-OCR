@@ -59,6 +59,8 @@ export function TaskDetailPage({ taskId }: { taskId: number }) {
   const technicalError = task?.stages.find(stage => stage.technical_error)?.technical_error;
   const wordPath = task?.exports.find(item => item.status === "COMPLETED"
     && item.markdown_path === task.export_path && item.word_path)?.word_path;
+  const documentSubtitles = task?.artifacts.filter(item =>
+    /^05_output\/[^/]+\/subtitles\.(srt|清洗\.txt)$/i.test(item.path)) ?? [];
 
   const operate = async (
     action: "pause" | "cancel" | "retry" | "workspace" | "export_directory" | "markdown" | "word",
@@ -146,6 +148,15 @@ export function TaskDetailPage({ taskId }: { taskId: number }) {
       {actionMessage && <span>{actionMessage}</span>}
     </section>
 
+    {task.status === "COMPLETED" && !!documentSubtitles.length && <section className="panel">
+      <h2>导出字幕</h2>
+      <div className="actions">{documentSubtitles.map(file =>
+        <a className="button-link" key={file.path} href={api.artifactUrl(task.id, file.path)} download>
+          {file.path.endsWith(".txt") ? "下载清洗稿 TXT" : "下载带时间轴的 SRT"}
+        </a>
+      )}</div>
+      <p className="break">{task.exports.find(item => item.markdown_path === task.export_path)?.data_directory}</p>
+    </section>}
     {task.download_result && task.status === "COMPLETED" && <section className="panel">
       <h2>下载成品</h2>
       <p className="break">{task.download_result.filename} · {(task.download_result.size_bytes / 1024 ** 2).toFixed(2)} MB</p>
@@ -159,7 +170,7 @@ export function TaskDetailPage({ taskId }: { taskId: number }) {
       <a className="button-link" href={api.artifactUrl(task.id, task.download_result.artifact_path)} download>下载文件</a>
       <p className="break">保存位置　{task.download_result.export_path}</p>
       {task.download_result.attachments?.map(file => <p className="break" key={file.artifact_path}>
-        <a href={api.artifactUrl(task.id, file.artifact_path)} download>{file.filename}</a>
+        <a href={api.artifactUrl(task.id, file.artifact_path)} download>{file.cleaned && "下载清洗稿 · "}{file.filename}</a>
         <br /><small>{file.export_path}</small></p>)}
       {task.download_result.warnings?.map(message => <p role="status" key={message}>{message}</p>)}
     </section>}

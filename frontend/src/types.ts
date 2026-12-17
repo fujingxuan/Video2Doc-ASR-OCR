@@ -212,7 +212,7 @@ export interface TaskDetail extends Task {
     output_mode: "VIDEO" | "AUDIO" | "SUBTITLE" | "DANMAKU" | "COVER";
     width?: number; height?: number; fps?: number; codec?: string;
     warnings?: string[];
-    attachments?: { artifact_path: string; export_path: string; filename: string; size_bytes: number }[];
+    attachments?: { artifact_path: string; export_path: string; filename: string; size_bytes: number; cleaned?: boolean }[];
     artifact_path: string;
     export_path: string;
     filename: string;

@@ -8,7 +8,9 @@ Local-first video/audio to editable Word (DOCX) and Obsidian-ready Markdown, wit
 
 [下载 Windows 便携版](https://github.com/fujingxuan/Video2Doc-ASR-OCR/releases/latest) · [使用手册](docs/USER_GUIDE.md) · [模型部署](docs/MODEL_DEPLOYMENT_REPORT.md)
 
-已有 TXT、SRT 或 VTT 字幕，可直接在侧栏打开 **本地工具 → 字幕清洗**。也可单独[下载字幕清洗工具](https://github.com/fujingxuan/Video2Doc-ASR-OCR/releases/download/v3.5.0/SubtitleCleaner-1.0-windows-x64.zip)或[查看单文件 Python 源码](tools/subtitle_cleaner/SubtitleCleaner.py)。离线清洗无需视频链接、媒体工具或模型。
+在 **新建任务 → 导出字幕** 中勾选 **导出时清洗字幕，另存 TXT**，即可保留带时间轴的字幕，另存去时间戳、合并断句并处理相邻重复后的纯文本。支持单独下载字幕、随视频保存多种语言字幕和随文档导出字幕。
+
+已有 TXT、SRT 或 VTT 字幕，可直接在侧栏打开 **本地工具 → 字幕清洗**。也可单独[下载字幕清洗工具](https://github.com/fujingxuan/Video2Doc-ASR-OCR/releases/download/v3.5.1/SubtitleCleaner-1.0-windows-x64.zip)或[查看单文件 Python 源码](tools/subtitle_cleaner/SubtitleCleaner.py)。离线清洗无需视频链接、媒体工具或模型。
 
 ![Video2Doc 工作台](docs/images/workspace.png)
 
@@ -37,6 +39,8 @@ Local-first video/audio to editable Word (DOCX) and Obsidian-ready Markdown, wit
 项目代码采用 [MIT 许可证](LICENSE)。随包组件和外部模型分别受各自许可证约束，见 [第三方声明](THIRD_PARTY_NOTICES.md)。参与开发见 [贡献指南](CONTRIBUTING.md)，报告安全问题见 [安全说明](SECURITY.md)。
 
 ## 版本说明
+
+3.5.1 新增导出时清洗字幕的开关。首次使用默认关闭，勾选后每种字幕会多生成一份 `.清洗.txt`，可在任务详情直接下载。文档任务现在也会按所选设置附带 SRT。详见[操作步骤](docs/USER_GUIDE.md#导出时清洗字幕)和[验收记录](docs/RELEASE_3_5_1_ACCEPTANCE.md)。
 
 3.5.0 加入独立的本地字幕清洗窗口。网页任务新增 B 站分 P、画质与轨道选择、网站登录恢复以及分类导出，保留原有的转写、画面 OCR、人工校对和 Word / Markdown 导出。详见[使用手册](docs/USER_GUIDE.md)。
 

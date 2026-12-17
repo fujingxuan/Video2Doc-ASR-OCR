@@ -26,6 +26,7 @@ from app.core.media_input import bilibili_link
 from app.providers.bilibili import BilibiliVideoSource
 from app.providers.asr import AsrSegment, format_srt_time
 from app.providers.process import CancelCheck, ExternalProcessRunner, process_registry
+from app.providers.subtitle_cleanup import cleaner
 from app.providers.ytdlp_options import authentication_options, platform_options, translate_ytdlp_error
 from app.providers.website_auth import AuthenticatedYtDlpRunner, CookieBundle, website_login_manager
 from app.providers.gateways import trust_environment_proxy
@@ -1113,8 +1114,8 @@ def _parse_timestamp(value: str) -> float | None:
 
 
 def _clean_markup(value: str) -> str:
-    without_tags = re.sub(r"<[^>]+>", "", value)
-    cleaned = html.unescape(without_tags)
+    # Strip only known subtitle tags. Comparisons such as a < b > c are content.
+    cleaned = cleaner._clean_markup(value)
     cleaned = re.sub(r"[ \t]+", " ", cleaned)
     cleaned = re.sub(r" *\n *", "\n", cleaned)
     return cleaned.strip()

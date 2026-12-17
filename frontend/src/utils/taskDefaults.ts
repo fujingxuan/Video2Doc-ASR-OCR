@@ -16,6 +16,8 @@ export interface TaskFormDefaults {
   rateLimit: number;
   audioFormat: "mp3" | "m4a" | "wav" | "original";
   subtitleFormat: "srt" | "vtt";
+  copySubtitles: boolean;
+  cleanSubtitles: boolean;
   subtitleLanguage: "auto" | "zh" | "en" | "ja";
   subtitlePolicy: "prefer_manual" | "manual_only" | "automatic_only";
   sourceType: SourceType;
@@ -78,6 +80,10 @@ export function taskFormDefaults(
     rateLimit: numberValue(download.rate_limit_kib, 0),
     audioFormat: download.audio_format === "original" || download.audio_format === "m4a" || download.audio_format === "wav" ? download.audio_format : "mp3",
     subtitleFormat: download.subtitle_format === "vtt" ? "vtt" : "srt",
+    copySubtitles: includeInput
+      ? booleanValue(exportConfig.copy_subtitles, settings.export_copy_subtitles)
+      : settings.export_copy_subtitles,
+    cleanSubtitles: download.clean_subtitles === true,
     subtitleLanguage: ["zh", "en", "ja"].includes(String(download.subtitle_language)) ? download.subtitle_language as "zh" | "en" | "ja" : "auto",
     subtitlePolicy: download.subtitle_policy === "manual_only" || download.subtitle_policy === "automatic_only" ? download.subtitle_policy : "prefer_manual",
     sourceType,

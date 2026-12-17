@@ -21,6 +21,7 @@ from app.models import (
     ProcessingProfile,
     Task,
     TaskConfigSnapshot,
+    TaskStageRun,
 )
 from app.models.entities import utcnow
 from app.providers.ytdlp_options import default_ytdlp_executable
@@ -28,7 +29,7 @@ from app.repositories.tasks import TaskRepository
 from app.schemas.api import QueueStatus, TaskBatchCreate, TaskDetail, TaskInput, TaskPage, TaskRead, TaskUpdate
 from app.services.gateways import sanitize_gateway_metadata
 from app.services.serializers import task_detail, task_read
-from app.storage.export_paths import configured_export_target
+from app.storage.export_paths import EXPORT_FOLDERS, configured_export_target
 from app.storage.workspace import (
     append_task_log,
     create_workspace,
@@ -534,6 +535,11 @@ class TaskService:
             paths.extend(Path(value).resolve(strict=False)
                          for value in (markdown, attachments, data, (config or {}).get("word_path"))
                          if value)
+        for artifacts in self.session.scalars(select(TaskStageRun.output_artifacts).where(
+            TaskStageRun.task_id != task_id, TaskStageRun.stage == "DOWNLOAD_EXPORT",
+            TaskStageRun.status == "COMPLETED",
+        )):
+            paths.extend(Path(value).resolve(strict=False) for value in artifacts or [] if value)
         return paths
 
     def queue_status(self) -> QueueStatus:
@@ -1028,7 +1034,19 @@ def _delete_task_files(item: Task, *, protected_paths: list[Path] | None = None)
         if isinstance(fallback_root_value, str) and fallback_root_value.strip()
         else None
     )
-    for value in (item.output_path, item.export_path):
+    outputs = [item.output_path, item.export_path]
+    # Only accept actual TXT exports recorded by the worker. Never infer a filename
+    # from a sibling SRT (collisions are renamed) or trust editable download.json.
+    if fallback_root and (snapshot.get("download_options") or {}).get("clean_subtitles"):
+        subtitle_dir = fallback_root / EXPORT_FOLDERS["SUBTITLE"]
+        for stage in item.stages:
+            if stage.stage != "DOWNLOAD_EXPORT" or stage.status != "COMPLETED":
+                continue
+            for path in map(Path, stage.output_artifacts or []):
+                if (path.parent.resolve(strict=False) == subtitle_dir and path.suffix == ".txt"
+                        and ".清洗" in path.stem and path.is_file()):
+                    outputs.append(str(path))
+    for value in outputs:
         if not value:
             continue
         candidate = Path(value)

@@ -51,6 +51,7 @@ from app.providers.asr import (
     validate_segments,
 )
 from app.providers.frames import FrameExtractionConfig, VideoFrameExtractor
+from app.providers.subtitle_cleanup import clean_subtitle
 from app.providers.fusion import build_fusion_timeline, save_fusion_artifacts
 from app.providers.media import (
     FfmpegProvider,
@@ -1530,6 +1531,21 @@ async def _render_document_outputs(
         message="正在生成工作区 Markdown 和 Word 并复制附件",
         input_artifacts=[str(document_path)],
     )
+    subtitle_note = ""
+    if export_snapshot.copy_subtitles:
+        srt = Path(transcript_artifacts.get("srt") or paths.asr / "raw.srt")
+        if srt.is_file() and srt.stat().st_size:
+            additional_files["subtitles.srt"] = srt
+            subtitle_note = "，已附 SRT 字幕"
+            if (snapshot.get("download_options") or {}).get("clean_subtitles"):
+                tracker.progress(None, "正在本地清洗字幕")
+                try:
+                    additional_files["subtitles.清洗.txt"] = await clean_subtitle(srt, paths.intermediate)
+                    subtitle_note += "和 TXT 清洗稿"
+                except (OSError, ValueError) as exc:
+                    subtitle_note += f"。字幕清洗失败，已保留 SRT。{exc}"
+        else:
+            subtitle_note = "。没有带时间轴的字幕，已跳过字幕导出"
     workspace_config = export_snapshot.model_copy(
         update={
             "vault_path": str(paths.output),
@@ -1612,7 +1628,7 @@ async def _render_document_outputs(
     tracker.complete(
         message=(
             f"Markdown 和 Word 导出完成：图片 {export_result.image_count}，"
-            f"sidecar/原始产物 {export_result.sidecar_count}"
+            f"sidecar/原始产物 {export_result.sidecar_count}{subtitle_note}"
         ),
         output_artifacts=[
             export_result.markdown_path,

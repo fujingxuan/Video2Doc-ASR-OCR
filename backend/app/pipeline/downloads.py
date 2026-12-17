@@ -11,6 +11,7 @@ from app.providers.download_extras import fetch_extra
 from app.providers.asr import format_srt_time
 from app.providers.media import MediaSourceResolver, FfprobeProvider, classify_input, parse_ffmpeg_progress
 from app.providers.process import ExternalProcessRunner, process_registry
+from app.providers.subtitle_cleanup import clean_subtitle
 from app.providers.subtitles import YtDlpSubtitleSource, import_subtitle, subtitle_languages
 from app.storage.export_paths import EXPORT_FOLDERS, export_directory
 from app.storage.workspace import WorkspacePaths, read_json, safe_filename, write_json
@@ -152,20 +153,38 @@ async def run_download(
     written = []
     export_root = Path(snapshot["paths"]["inbox"])
     shared_root = export_root.resolve() == paths.output.resolve()
+
+    async def save(file: Path, file_mode: str, name: str, *, cleaned: bool = False) -> Path:
+        destination = export_directory(export_root, file_mode)
+        workspace_dir = paths.output / destination.name if shared_root else paths.output
+        workspace_file = await _copy_unique(file, workspace_dir / name, cancelled)
+        written.append(workspace_file)
+        export_file = workspace_file
+        if destination.resolve() != workspace_dir.resolve():
+            export_file = await _copy_unique(workspace_file, destination / name, cancelled)
+            written.append(export_file)
+        records.append({"output_mode": file_mode, "artifact_path": workspace_file.relative_to(paths.root).as_posix(),
+                        "output_path": str(workspace_file), "export_path": str(export_file),
+                        "filename": export_file.name, "size_bytes": workspace_file.stat().st_size,
+                        **({"cleaned": True} if cleaned else {})})
+        return export_file
+
     try:
         for file_mode, tag, file in files:
             name = stem + (f".{tag}" if tag else "") + file.suffix.lower()
-            destination = export_directory(export_root, file_mode)
-            workspace_dir = paths.output / destination.name if shared_root else paths.output
-            workspace_file = await _copy_unique(file, workspace_dir / name, cancelled)
-            written.append(workspace_file)
-            export_file = workspace_file
-            if destination.resolve() != workspace_dir.resolve():
-                export_file = await _copy_unique(workspace_file, destination / name, cancelled)
-                written.append(export_file)
-            records.append({"output_mode": file_mode, "artifact_path": workspace_file.relative_to(paths.root).as_posix(),
-                            "output_path": str(workspace_file), "export_path": str(export_file),
-                            "filename": export_file.name, "size_bytes": workspace_file.stat().st_size})
+            exported = await save(file, file_mode, name)
+            if file_mode == "SUBTITLE" and options.get("clean_subtitles"):
+                tracker.progress(None, f"正在本地清洗字幕 · {exported.name}")
+                previous = len(written)
+                try:
+                    text = await clean_subtitle(file, paths.intermediate)
+                    await save(text, file_mode, exported.with_suffix(".清洗.txt").name, cleaned=True)
+                except (OSError, ValueError) as exc:
+                    # The TXT is optional. Keep the playable original and report the problem.
+                    for partial in written[previous:]:
+                        partial.unlink(missing_ok=True)
+                    del written[previous:]
+                    warnings.append(f"{exported.name} 清洗失败，已保留带时间轴的字幕。{exc}")
         result = {"schema_version": 1, "title": title, "source_url": normalized,
                   **records[0], **details, "attachments": records[1:], "warnings": warnings}
         write_json(paths.output / "download.json", result)

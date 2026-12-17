@@ -119,6 +119,8 @@ input:disabled, select:disabled { background: #f3f6f3; color: #99a59c; }
 .segmented button.selected { background: white; border-color: #e2eae1; color: var(--accent); box-shadow: 0 2px 3px #31553e05; }
 .check { line-height: 1.7; }
 .check input { width: 15px !important; height: 15px; flex-shrink: 0; }
+.subtitle-cleanup { display: grid; gap: 4px; border-top: 1px solid var(--border); padding-top: 10px; margin-top: 4px; }
+.subtitle-cleanup small { margin-left: 24px; line-height: 1.6; color: var(--muted); font-size: 11px; }
 .notice { border: 1px solid #e4eada; padding: 12px 15px; border-radius: 8px; font-size: 11px; line-height: 1.85; margin-bottom: 15px; }
 .form-panel .notice { margin-bottom: 0; }
 .form-message { font-size: 12px; background: #edf7ef; padding: 12px; border-radius: 8px; }

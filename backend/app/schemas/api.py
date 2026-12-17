@@ -553,6 +553,7 @@ class DownloadOptions(BaseModel):
     include_danmaku: bool = False
     audio_format: Literal["mp3", "m4a", "wav", "original"] = "mp3"
     subtitle_format: Literal["srt", "vtt"] = "srt"
+    clean_subtitles: bool = False
     subtitle_language: Literal["auto", "zh", "en", "ja"] = "auto"
     subtitle_policy: Literal["prefer_manual", "manual_only", "automatic_only"] = "prefer_manual"
 

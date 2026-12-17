@@ -206,10 +206,13 @@ async def test_real_tools_export_capped_video_audio_and_companions(tmp_path, mon
     comments.write_text('<i><d p="0.1,1,25,255">Hi</d></i>', encoding="utf-8")
     caption = tmp_path / "en.srt"
     caption.write_text("1\n00:00:00,010 --> 00:00:00,200\nHello\n", encoding="utf-8")
+    chinese = tmp_path / "zh.srt"
+    chinese.write_text("1\n00:00:00,010 --> 00:00:00,200\n你好\n", encoding="utf-8")
     url = "https://vimeo.com/123456"
     info = {"id": "example", "title": "Offline sample", "extractor": "generic", "extractor_key": "Generic",
             "webpage_url": url, "formats": formats, "thumbnail": cover.as_uri(),
             "subtitles": {"danmaku": [{"ext": "xml", "url": comments.as_uri()}],
+                          "zh": [{"ext": "srt", "url": chinese.as_uri()}],
                           "en": [{"ext": "srt", "url": caption.as_uri()}]}}
     metadata = tmp_path / "fixture.info.json"
     metadata.write_text(json.dumps(info), encoding="utf-8")
@@ -230,15 +233,19 @@ async def test_real_tools_export_capped_video_audio_and_companions(tmp_path, mon
                                 cancelled=lambda: False, cookies_file=None, auto_login=False, snapshot={
                                     "output_mode": "VIDEO", "tools": {"ytdlp": exe, "ffmpeg": ffmpeg, "ffprobe": ffprobe},
                                     "download_options": {"video_quality": 360, "include_cover": True, "include_danmaku": True,
-                                                         "danmaku_format": "ass", "subtitle_languages": ["en"]},
+                                                         "danmaku_format": "ass", "subtitle_languages": ["zh", "en"],
+                                                         "clean_subtitles": True},
                                     "paths": {"inbox": str(tmp_path / "export")}})
     assert result["warnings"] == []
     assert (result["width"], result["height"]) == (640, 360)
     root = tmp_path / "export"
     assert Path(result["export_path"]).parent == root / "视频"
     assert {Path(a["export_path"]).suffix: Path(a["export_path"]).parent for a in result["attachments"]} == {
-        ".jpg": root / "封面", ".ass": root / "弹幕", ".srt": root / "字幕",
+        ".jpg": root / "封面", ".ass": root / "弹幕", ".srt": root / "字幕", ".txt": root / "字幕",
     }
+    assert (root / "字幕" / "Offline sample-7.en.清洗.txt").read_text(encoding="utf-8").strip() == "Hello"
+    assert (root / "字幕" / "Offline sample-7.zh.清洗.txt").read_text(encoding="utf-8").strip() == "你好"
+    assert len(result["attachments"]) == 6
     for file in [result, *result["attachments"]]:
         assert (paths.root / file["artifact_path"]).read_bytes() == Path(file["export_path"]).read_bytes()
     streams = subprocess.check_output([ffprobe, "-v", "error", "-show_entries", "stream=codec_type", "-of", "json",

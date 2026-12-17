@@ -9,9 +9,19 @@ const settings = {
   obsidian_vault_path: "D:\\Notes",
   default_ocr_enabled: false,
   default_text_edit_enabled: false,
+  export_copy_subtitles: false,
 } as AppSettings;
 
 describe("taskFormDefaults", () => {
+  it("defaults to no cleanup and restores the saved choice when editing or repeating a task", () => {
+    expect(taskFormDefaults(settings, null, false).cleanSubtitles).toBe(false);
+    expect(taskFormDefaults(settings, { download_options: {} }, true).cleanSubtitles).toBe(false);
+    const snapshot = { download_options: { clean_subtitles: true }, export: { copy_subtitles: true } };
+    expect(taskFormDefaults(settings, snapshot, true)).toMatchObject({ copySubtitles: true, cleanSubtitles: true });
+    expect(taskFormDefaults(settings, snapshot, false)).toMatchObject({ copySubtitles: false, cleanSubtitles: true });
+    expect(taskFormDefaults({ ...settings, export_copy_subtitles: true }, null, false).copySubtitles).toBe(true);
+  });
+
   it("restores the complete previous task setup without copying its source", () => {
     const defaults = taskFormDefaults(settings, {
       profile: { id: 9 },

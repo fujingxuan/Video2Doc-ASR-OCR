@@ -137,6 +137,8 @@ try {
         --workpath $work `
         --specpath $work `
         --paths $backend `
+        --paths "$repoRoot\tools\subtitle_cleaner" `
+        --exclude-module tkinter `
         --add-data $addFrontend `
         --add-data $addMigrations `
         --add-data $addAlembic `
@@ -208,6 +210,8 @@ Video2Doc Portable
 4. Starting Video2Doc again while it is running does not open another window.
 5. Open the local subtitle cleaner from the sidebar or run SubtitleCleaner\SubtitleCleaner.exe.
    TXT, SRT and VTT cleanup works offline without a model or media tools.
+6. To keep timed subtitles and save an additional cleaned TXT, enable
+   subtitle cleanup in the subtitle export options when creating a task.
 
 Application data:
   %LOCALAPPDATA%\Video2Doc

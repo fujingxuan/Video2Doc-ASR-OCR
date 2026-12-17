@@ -337,9 +337,12 @@ def test_url_chinese_subtitle_skips_asr_and_exports_timestamp_free_markdown(
             ],
             "export_directory": str(export_directory),
             "profile_id": profile["id"],
+            "download_options": {"clean_subtitles": True},
             "config_overrides": {
                 "ocr_enabled": False,
                 "keep_timestamps": False,
+                "export_copy_subtitles": True,
+                "export_keep_json_sidecar": False,
             },
         },
     )
@@ -360,6 +363,12 @@ def test_url_chinese_subtitle_skips_asr_and_exports_timestamp_free_markdown(
     assert subtitle_stage["model_usage"][0]["model_name"] is None
     assert completed["transcript_preview"]["provider"] == "yt-dlp-subtitle"
     assert completed["transcript_preview"]["text"] == ("第一段中文字幕。\n第二段保留完整内容。")
+    for export in completed["exports"]:
+        data = Path(export["data_directory"])
+        assert (data / "subtitles.srt").read_text(encoding="utf-8").count("-->") == 2
+        assert (data / "subtitles.清洗.txt").read_text(encoding="utf-8").strip() == (
+            "第一段中文字幕。\n\n第二段保留完整内容。"
+        )
     assert Path(completed["export_path"]).parent == export_directory / "文档"
     assert Path(completed["export_path"]).with_suffix(".docx").is_file()
     markdown = Path(completed["export_path"]).read_text(encoding="utf-8")
